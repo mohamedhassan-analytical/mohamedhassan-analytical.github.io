@@ -242,3 +242,13 @@ th{background:#f8fafc}
   .login-hero h2{font-size:1.25rem}.login-hero p{display:none}.hero-logo img{width:150px}
   .login-card{padding:1.6rem 1.4rem}
 }
+
+.order-box{border:1.5px solid var(--line);border-radius:12px;padding:.8rem 1rem;margin-bottom:.8rem}
+.order-head{display:flex;align-items:center;gap:.8rem;margin-bottom:.4rem}.order-head .icon-btn{margin-right:auto}
+.order-table th{background:none}.order-total{margin-top:.5rem;font-size:.9rem;color:var(--primary)}
+.oi-row{display:grid;grid-template-columns:2fr 1fr 1.2fr auto;gap:.4rem;margin-bottom:.4rem}
+.oi-row input{padding:.5rem}
+.cat-card.clickable{cursor:pointer;transition:transform .12s,box-shadow .12s}.cat-card.clickable:hover{transform:translateY(-2px);box-shadow:0 8px 22px rgba(11,37,69,.14)}
+.bro-img{background:#fff;border-radius:12px;text-align:center;margin-bottom:.8rem;border:1px solid var(--line)}.bro-img img{max-width:100%;max-height:280px;object-fit:contain}
+.bro-links{display:flex;flex-direction:column;gap:.5rem;margin-top:.8rem}.bro-links .btn{text-align:center;text-decoration:none;display:block}
+@media (max-width:820px){.sidebar{width:100%}.oi-row{grid-template-columns:1fr 1fr}.oi-row .oi-name{grid-column:1/-1}.table-wrap table{font-size:.8rem}}
