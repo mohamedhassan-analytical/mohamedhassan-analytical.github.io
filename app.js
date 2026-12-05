@@ -27,6 +27,11 @@ const fmtDate = d => d ? new Date(d + 'T00:00:00').toLocaleDateString('ar-EG-u-n
 const STATUS_LABEL = { 'نشط': 'عميل حالي', 'محتمل': 'عميل محتمل', 'متوقف': 'متوقف' };
 const fmtMonth = m => m ? new Date(m + '-01T00:00:00').toLocaleDateString('ar-EG-u-nu-latn', { year: 'numeric', month: 'long' }) : '—';
 const PAY_BADGE = { 'مسدد': 'badge-green', 'سداد جزئي': 'badge-amber', 'متأخر': 'badge-red', 'قيد المتابعة': 'badge-blue' };
+const DAYS_AR = ['الأحد','الاثنين','الثلاثاء','الأربعاء','الخميس','الجمعة','السبت'];
+const greet = () => { const h = new Date().getHours(); return h < 12 ? 'صباح الخير' : h < 18 ? 'مساء الخير' : 'مساء النور'; };
+const initial = n => (String(n || '').trim()[0] || '؟').toUpperCase();
+const datePick = (id, label, type, val) => `<div class="datepick" data-for="${id}"><span class="dp-label">📅 ${label}</span><input type="${type}" id="${id}" value="${val}"></div>`;
+function wireDatePicks() { document.querySelectorAll('.datepick').forEach(d => d.addEventListener('click', () => { const i = d.querySelector('input'); try { i.showPicker(); } catch (e) { i.focus(); } })); }
 const PLAN_BADGE = { 'مخطط': 'badge-blue', 'تم': 'badge-green', 'ملغي': 'badge-gray' };
 
 /* ---------- دخول ---------- */
@@ -58,12 +63,17 @@ $('#login-btn').onclick = async () => {
 };
 $('#login-password').addEventListener('keydown', e => { if (e.key === 'Enter') $('#login-btn').click(); });
 $('#logout-btn').onclick = async () => { await sb.auth.signOut(); state.session = null; state.profile = null; showLogin(); };
+$('#logout-btn2').onclick = () => $('#logout-btn').click();
+$('#more-btn').onclick = e => { e.stopPropagation(); document.querySelector('.nav').classList.toggle('open'); };
+document.addEventListener('click', () => document.querySelector('.nav')?.classList.remove('open'));
 
 /* ---------- التنقل ---------- */
-document.querySelectorAll('.nav-btn').forEach(b => b.onclick = () => showView(b.dataset.view));
+document.querySelectorAll('.nav-btn[data-view]').forEach(b => b.onclick = () => showView(b.dataset.view));
 function showView(view) {
   state.view = view;
-  document.querySelectorAll('.nav-btn').forEach(b => b.classList.toggle('active', b.dataset.view === view));
+  document.querySelectorAll('.nav-btn[data-view]').forEach(b => b.classList.toggle('active', b.dataset.view === view));
+  document.querySelector('.nav')?.classList.remove('open');
+  const sec = document.querySelector('.nav-secondary.active'); document.getElementById('more-btn')?.classList.toggle('active', !!sec);
   const v = $('#view'); v.innerHTML = '<div class="empty">...جاري التحميل</div>';
   ({ dashboard: renderDashboard, clients: renderClients, client: renderClientDetail,
      plan: renderPlan, report: renderReport, quantities: renderQuantities,
@@ -72,34 +82,41 @@ function showView(view) {
 
 /* ---------- الرئيسية ---------- */
 async function renderDashboard() {
-  const weekAgo = localDate(new Date(Date.now() - 7 * 864e5));
-  const [{ count: clientCount }, { count: weekVisits }, { data: upcoming }, { data: late }, { data: recentVisits }] = await Promise.all([
+  const weekAgo = localDate(new Date(Date.now() - 6 * 864e5));
+  const [{ count: clientCount }, { data: weekVisits }, { data: todayPlan }, { data: late }, { data: upcoming }] = await Promise.all([
     sb.from('clients').select('*', { count: 'exact', head: true }),
-    sb.from('visits').select('*', { count: 'exact', head: true }).gte('visit_date', weekAgo),
-    sb.from('visit_plan').select('*, clients(name)').eq('status', 'مخطط').gte('planned_date', today()).order('planned_date').limit(6),
-    sb.from('payments').select('*, clients(name)').eq('status', 'متأخر').order('updated_at', { ascending: false }).limit(6),
-    sb.from('visits').select('*, clients(name)').order('visit_date', { ascending: false }).order('id', { ascending: false }).limit(6),
+    sb.from('visits').select('visit_date').gte('visit_date', weekAgo),
+    sb.from('visit_plan').select('*, clients(name, city)').eq('planned_date', today()).order('id'),
+    sb.from('payments').select('id').eq('status', 'متأخر'),
+    sb.from('visit_plan').select('*, clients(name, city)').eq('status', 'مخطط').gt('planned_date', today()).order('planned_date').limit(5),
   ]);
+  const days = []; for (let i = 6; i >= 0; i--) { const d = new Date(Date.now() - i * 864e5); days.push({ key: localDate(d), name: DAYS_AR[d.getDay()], n: 0 }); }
+  (weekVisits || []).forEach(v => { const d = days.find(x => x.key === v.visit_date); if (d) d.n++; });
+  const max = Math.max(1, ...days.map(d => d.n));
+  const total = (todayPlan || []).length, done = (todayPlan || []).filter(p => p.status === 'تم').length;
+  const row = (p, showDate) => `<div class="list-row"><div class="avatar">${esc(initial(p.clients?.name))}</div>
+      <div class="lr-main"><b class="nm">${esc(p.clients?.name)}</b><small>${esc(p.clients?.city || '')}${p.purpose ? ' · ' + esc(p.purpose) : ''}${showDate ? ' · ' + fmtDate(p.planned_date) : ''}</small></div>
+      <span class="badge ${p.status === 'تم' ? 'badge-green' : 'badge-orange'}">${p.status === 'تم' ? 'تمت الزيارة' : showDate ? 'مخططة' : 'زيارة اليوم'}</span></div>`;
   $('#view').innerHTML = `
-    <div class="page-head"><div><h2>الرئيسية</h2><div class="sub">${fmtDate(today())}</div></div></div>
+    <div class="page-head"><div><h2>${greet()}، ${esc((state.profile?.display_name || '').split(' ')[0])}</h2><div class="sub">${DAYS_AR[new Date().getDay()]} · ${fmtDate(today())}</div></div>
+      ${isOwner() ? '<button class="btn btn-primary" data-go="report">＋ تقرير جديد</button>' : ''}</div>
     <div class="grid-stats">
-      <div class="stat"><div class="num">${clientCount ?? 0}</div><div class="lbl">إجمالي العملاء</div></div>
-      <div class="stat ok"><div class="num">${weekVisits ?? 0}</div><div class="lbl">زيارات آخر ٧ أيام</div></div>
-      <div class="stat warn"><div class="num">${(upcoming || []).length}</div><div class="lbl">زيارات مخططة قادمة</div></div>
-      <div class="stat danger"><div class="num">${(late || []).length}</div><div class="lbl">حسابات متأخرة السداد</div></div>
+      <div class="stat"><div class="lbl">زيارات اليوم</div><div class="num">${done} / ${total}</div><div class="hint ${total && done === total ? 'up' : ''}">${total ? Math.round(done / total * 100) + '٪ منجز' : 'لا زيارات مخططة اليوم'}</div></div>
+      <div class="stat"><div class="lbl">زيارات آخر ٧ أيام</div><div class="num">${(weekVisits || []).length}</div><div class="hint">مسجلة في التقارير</div></div>
+      <div class="stat"><div class="lbl">إجمالي العملاء</div><div class="num">${clientCount ?? 0}</div><div class="hint">حاليون ومحتملون</div></div>
+      <div class="stat ${(late || []).length ? 'danger' : 'ok'}"><div class="lbl">حسابات متأخرة السداد</div><div class="num">${(late || []).length}</div><div class="hint ${(late || []).length ? 'down' : 'up'}">${(late || []).length ? 'تحتاج متابعة' : 'لا توجد متأخرات'}</div></div>
     </div>
-    <div class="row" style="align-items:flex-start">
-      <div class="card"><h3>🗓️ الزيارات المخططة القادمة</h3>
-        ${(upcoming || []).length ? `<table><thead><tr><th>التاريخ</th><th>العميل</th><th>الغرض</th></tr></thead><tbody>
-          ${upcoming.map(p => `<tr><td>${fmtDate(p.planned_date)}</td><td>${esc(p.clients?.name)}</td><td>${esc(p.purpose)}</td></tr>`).join('')}
-        </tbody></table>` : '<div class="empty">لا توجد زيارات مخططة قادمة</div>'}
+    <div class="dash-grid">
+      <div class="card"><h3>زيارات اليوم</h3>
+        ${total ? todayPlan.map(p => row(p)).join('') : '<div class="empty">لا توجد زيارات مخططة اليوم</div>'}
+        ${(upcoming || []).length ? `<div class="sub-title">القادمة</div>${upcoming.map(p => row(p, true)).join('')}` : ''}
       </div>
-      <div class="card"><h3>🕒 أحدث الزيارات</h3>
-        ${(recentVisits || []).length ? `<table><thead><tr><th>التاريخ</th><th>العميل</th><th>ملخص</th></tr></thead><tbody>
-          ${recentVisits.map(v => `<tr><td>${fmtDate(v.visit_date)}</td><td>${esc(v.clients?.name)}</td><td>${esc((v.summary || '').slice(0, 60))}${(v.summary || '').length > 60 ? '…' : ''}</td></tr>`).join('')}
-        </tbody></table>` : '<div class="empty">لا توجد زيارات مسجلة بعد</div>'}
+      <div class="card"><h3>نشاط الأسبوع</h3>
+        ${days.map(d => `<div class="bar-row"><span class="bar-name">${d.name}</span><div class="bar"><i style="width:${Math.round(d.n / max * 100)}%"></i></div><span class="bar-n">${d.n}</span></div>`).join('')}
+        ${isOwner() ? '<button class="btn btn-primary btn-block" style="margin-top:1rem" data-go="plan">＋ زيارة جديدة</button>' : ''}
       </div>
     </div>`;
+  document.querySelectorAll('[data-go]').forEach(b => b.onclick = () => showView(b.dataset.go));
 }
 
 /* ---------- العملاء ---------- */
@@ -337,23 +354,30 @@ function confirmBox(title, msg, onYes) {
 /* ---------- خطة الزيارات ---------- */
 async function renderPlan() {
   const [{ data: plan }, { data: clients }] = await Promise.all([
-    sb.from('visit_plan').select('*, clients(name)').order('planned_date'),
+    sb.from('visit_plan').select('*, clients(name, city)').order('planned_date').order('id'),
     sb.from('clients').select('id, name').order('name'),
   ]);
+  const tab = state.planTab || 'today';
+  const t0 = today(), wk = localDate(new Date(Date.now() + 6 * 864e5));
+  const list = (plan || []).filter(p => tab === 'all' ? true : tab === 'week' ? (p.planned_date >= t0 && p.planned_date <= wk) : p.planned_date === t0);
+  const tabs = [['today', 'اليوم'], ['week', 'الأسبوع'], ['all', 'الكل']];
+  const STAT = { 'مخطط': 'مخططة', 'تم': 'تمت', 'ملغي': 'ملغاة' };
   $('#view').innerHTML = `
-    <div class="page-head"><div><h2>خطة الزيارات</h2><div class="sub">جدولة الزيارات القادمة</div></div>
-      ${isOwner() ? '<button class="btn btn-primary" id="add-plan">＋ زيارة مخططة</button>' : ''}</div>
-    <div class="card table-wrap">
-      ${(plan || []).length ? `<table><thead><tr><th>التاريخ</th><th>العميل</th><th>الغرض</th><th>الحالة</th>${isOwner() ? '<th></th>' : ''}</tr></thead><tbody>
-        ${plan.map(p => `<tr class="${p.planned_date < today() && p.status === 'مخطط' ? '' : ''}">
-          <td>${fmtDate(p.planned_date)}${p.planned_date < today() && p.status === 'مخطط' ? ' <span class="badge badge-red">فائتة</span>' : ''}</td>
-          <td><b>${esc(p.clients?.name)}</b></td><td>${esc(p.purpose)}</td>
-          <td><span class="badge ${PLAN_BADGE[p.status]}">${esc(p.status)}</span></td>
-          ${isOwner() ? `<td style="white-space:nowrap">
-            ${p.status === 'مخطط' ? `<button class="btn btn-primary btn-sm plan-done" data-id="${p.id}">تمت ✓</button>` : ''}
-            <button class="icon-btn plan-del" data-id="${p.id}">🗑️</button></td>` : ''}
-        </tr>`).join('')}</tbody></table>` : '<div class="empty">لا توجد زيارات مخططة</div>'}
+    <div class="page-head"><div><h2>خطة الزيارات</h2><div class="sub">${list.length} زيارة · ${tabs.find(t => t[0] === tab)[1]}</div></div>
+      ${isOwner() ? '<button class="btn btn-primary" id="add-plan">＋ إضافة زيارة</button>' : ''}</div>
+    <div class="tabs">${tabs.map(([k, n]) => `<button class="tab-btn ${tab === k ? 'active' : ''}" data-ptab="${k}">${n}</button>`).join('')}</div>
+    <div class="plan-list">
+      ${list.length ? list.map(p => { const late = p.planned_date < t0 && p.status === 'مخطط'; return `
+        <div class="plan-item ${p.status === 'تم' ? 'is-done' : ''}">
+          <span class="dot ${p.status === 'تم' ? 'done' : ''}"></span>
+          <div class="pi-main"><b class="nm">${esc(p.clients?.name)}</b><small>${esc(p.clients?.city || '')}${p.purpose ? ' · ' + esc(p.purpose) : ''}</small></div>
+          <div class="pi-date">${fmtDate(p.planned_date)}</div>
+          <span class="badge ${PLAN_BADGE[p.status]}">${late ? 'فائتة' : STAT[p.status] || esc(p.status)}</span>
+          ${isOwner() ? `<div class="pi-actions">${p.status === 'مخطط' ? `<button class="btn btn-primary btn-sm plan-done" data-id="${p.id}">تمت ✓</button>` : ''}
+            <button class="icon-btn plan-del" data-id="${p.id}" aria-label="حذف">🗑️</button></div>` : ''}
+        </div>`; }).join('') : '<div class="card"><div class="empty">لا توجد زيارات في هذه الفترة</div></div>'}
     </div>`;
+  document.querySelectorAll('[data-ptab]').forEach(b => b.onclick = () => { state.planTab = b.dataset.ptab; renderPlan(); });
   if (!isOwner()) return;
   $('#add-plan').onclick = () => {
     if (!(clients || []).length) return toast('أضف عميلًا أولًا', true);
@@ -383,8 +407,9 @@ async function renderReport() {
   const { data: visits } = await sb.from('visits').select('*, clients(name)').eq('visit_date', date).order('id');
   $('#view').innerHTML = `
     <div class="page-head"><div><h2>التقرير اليومي</h2><div class="sub">تقرير زيارات يوم محدد</div></div>
-      <div class="row" style="flex:0"><input type="date" id="report-date" value="${date}" style="width:auto">
+      <div class="head-actions">${datePick('report-date', fmtDate(date), 'date', date)}
       <button class="btn btn-primary" id="print-report">🖨️ طباعة</button></div></div>
+    <div class="grid-stats three"><div class="stat"><div class="lbl">الزيارات</div><div class="num">${(visits || []).length}</div></div><div class="stat"><div class="lbl">العملاء</div><div class="num">${new Set((visits || []).map(v => v.client_id)).size}</div></div><div class="stat"><div class="lbl">اليوم</div><div class="num sm">${DAYS_AR[new Date(date + 'T00:00:00').getDay()]}</div></div></div>
     <div class="report-doc">
       <div class="r-head"><h2>تقرير الزيارات اليومي</h2>
         <div class="meta"><span>التاريخ: ${fmtDate(date)}</span><span>المنطقة: الرياض</span><span>إعداد: محمد حسن</span></div></div>
@@ -393,7 +418,7 @@ async function renderReport() {
           ${v.outcome ? `<div class="outcome">النتيجة: ${esc(v.outcome)}</div>` : ''}</div>`).join('')
         : '<div class="empty">لا توجد زيارات مسجلة في هذا اليوم</div>'}
     </div>`;
-  $('#report-date').onchange = renderReport;
+  wireDatePicks(); $('#report-date').onchange = renderReport;
   $('#print-report').onclick = () => window.print();
 }
 
@@ -408,7 +433,7 @@ async function renderQuantities() {
   const map = {}; (qty || []).forEach(q => map[q.client_id + '_' + q.item_id] = q);
   $('#view').innerHTML = `
     <div class="page-head"><div><h2>الكميات الشهرية</h2><div class="sub">كميات كل عميل حسب الصنف — بدون أسعار</div></div>
-      <input type="month" id="qty-month" value="${month}" style="width:auto"></div>
+      ${datePick('qty-month', fmtMonth(month), 'month', month)}</div>
     <div class="card">
       <h3>🧾 الأصناف ${isOwner() ? `<span class="row" style="flex:0;display:inline-flex;vertical-align:middle">
         <input id="new-item" placeholder="صنف جديد" style="width:180px;display:inline-block">
