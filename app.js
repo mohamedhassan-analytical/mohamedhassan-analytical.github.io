@@ -77,7 +77,7 @@ function showView(view) {
   const v = $('#view'); v.innerHTML = '<div class="empty">...جاري التحميل</div>';
   ({ dashboard: renderDashboard, clients: renderClients, client: renderClientDetail,
      plan: renderPlan, report: renderReport, quantities: renderQuantities,
-     payments: renderPayments, catalog: renderCatalog, analysis: renderAnalysis }[view] || renderDashboard)();
+     payments: renderPayments, catalog: renderCatalog, analysis: renderAnalysis, endo: renderEndo }[view] || renderDashboard)();
 }
 
 /* ---------- الرئيسية ---------- */
@@ -718,4 +718,78 @@ async function renderCatalog() {
   };
   draw('');
   $('#cat-search').oninput = e => draw(e.target.value);
+}
+
+/* ---------- صيانة المناظير الطبية ---------- */
+const ENDO_STATUS = ['مستلم', 'قيد الفحص', 'قيد الإصلاح', 'بانتظار قطع غيار', 'جاهز للتسليم', 'تم التسليم'];
+const ENDO_BADGE = { 'مستلم': 'badge-gray', 'قيد الفحص': 'badge-blue', 'قيد الإصلاح': 'badge-amber', 'بانتظار قطع غيار': 'badge-red', 'جاهز للتسليم': 'badge-teal', 'تم التسليم': 'badge-green' };
+const ENDO_DEVICES = ['منظار معدة', 'منظار قولون', 'منظار قصبات', 'منظار مسالك بولية', 'منظار مفاصل', 'منظار جراحي', 'معالج صور / مصدر ضوء', 'أخرى'];
+const ENDO_SERVICES = ['صيانة دورية', 'إصلاح', 'فحص وتقييم', 'استبدال قطع', 'معايرة'];
+const isHabib = n => /habib|الحبيب/i.test(n || '');
+const isEndoOpen = j => j.status !== 'تم التسليم';
+const isEndoLate = j => isEndoOpen(j) && j.expected_date && j.expected_date < today();
+async function renderEndo() {
+  const [{ data: jobs }, { data: clients }] = await Promise.all([
+    sb.from('endoscope_jobs').select('*, clients(name)').order('received_date', { ascending: false }).order('id', { ascending: false }),
+    sb.from('clients').select('id, name').order('name'),
+  ]);
+  state.endoClients = clients || [];
+  const all = jobs || [];
+  const fs = $('#endo-status')?.value || '', fc = $('#endo-client')?.value || '';
+  const rows = all.filter(j => (!fs || j.status === fs) && (!fc || String(j.client_id) === fc));
+  const open = all.filter(isEndoOpen), late = all.filter(isEndoLate);
+  const habib = all.filter(j => isHabib(j.clients?.name)), habibOpen = habib.filter(isEndoOpen);
+  const hosp = [...new Set(all.map(j => j.client_id).filter(Boolean))];
+  const jobRow = j => `<tr class="clickable" data-id="${j.id}"><td><b class="nm">${esc(j.clients?.name || '—')}</b>${isHabib(j.clients?.name) ? ' <span class="badge badge-orange">رئيسي</span>' : ''}</td>
+    <td>${esc(j.device_type)}<div class="muted">${esc([j.model, j.serial_no && 'SN ' + j.serial_no].filter(Boolean).join(' · '))}</div></td>
+    <td>${esc(j.service_type)}</td><td><span class="badge ${ENDO_BADGE[j.status] || 'badge-gray'}">${esc(j.status)}</span>${isEndoLate(j) ? ' <span class="badge badge-red">متأخر</span>' : ''}</td>
+    <td>${fmtDate(j.received_date)}</td><td>${j.delivered_date ? fmtDate(j.delivered_date) : (j.expected_date ? 'متوقع ' + fmtDate(j.expected_date) : '—')}</td></tr>`;
+  $('#view').innerHTML = `
+    <div class="page-head"><div><h2>صيانة المناظير الطبية</h2><div class="sub">متابعة أجهزة المناظير المستلمة للصيانة وحالتها</div></div>
+      ${isOwner() ? '<button class="btn btn-primary" id="endo-add">＋ جهاز جديد</button>' : ''}</div>
+    <div class="grid-stats"><div class="stat"><div class="lbl">إجمالي الأجهزة</div><div class="num">${all.length}</div></div>
+      <div class="stat"><div class="lbl">قيد العمل</div><div class="num">${open.length}</div></div>
+      <div class="stat ${late.length ? 'danger' : 'ok'}"><div class="lbl">متأخرة عن الموعد</div><div class="num">${late.length}</div></div>
+      <div class="stat"><div class="lbl">مستشفيات</div><div class="num">${hosp.length}</div></div></div>
+    <div class="card endo-feature"><div class="ef-head"><div><span class="badge badge-orange">أهم عميل للصيانة</span><h3 class="nm">سليمان الحبيب</h3></div>
+      <div class="ef-nums"><div><b>${habibOpen.length}</b><span>قيد العمل</span></div><div><b>${habib.length}</b><span>إجمالي</span></div></div></div>
+      ${habibOpen.length ? `<div class="table-wrap"><table><tbody>${habibOpen.map(jobRow).join('')}</tbody></table></div>` : '<div class="empty">لا توجد أجهزة قيد العمل لسليمان الحبيب حاليًا</div>'}</div>
+    <div class="filters"><select id="endo-status" style="width:auto"><option value="">كل الحالات</option>${ENDO_STATUS.map(s => `<option ${fs === s ? 'selected' : ''}>${s}</option>`).join('')}</select>
+      <select id="endo-client" style="width:auto"><option value="">كل المستشفيات</option>${hosp.map(id => `<option value="${id}" ${fc === String(id) ? 'selected' : ''}>${esc(all.find(j => j.client_id === id)?.clients?.name || '')}</option>`).join('')}</select></div>
+    <div class="card table-wrap"><table><thead><tr><th>المستشفى</th><th>الجهاز</th><th>نوع الخدمة</th><th>الحالة</th><th>الاستلام</th><th>التسليم</th></tr></thead><tbody>
+      ${rows.length ? rows.map(jobRow).join('') : '<tr><td colspan="6" class="empty">لا توجد أجهزة مسجلة بعد. اضغط «جهاز جديد» لإضافة أول جهاز.</td></tr>'}</tbody></table></div>`;
+  $('#endo-status').onchange = renderEndo; $('#endo-client').onchange = renderEndo;
+  if (isOwner()) { $('#endo-add').onclick = () => endoForm(null); document.querySelectorAll('#view tr.clickable').forEach(tr => tr.onclick = () => endoForm(all.find(j => String(j.id) === tr.dataset.id))); }
+}
+function endoForm(j) {
+  const opt = (arr, v) => arr.map(s => `<option ${v === s ? 'selected' : ''}>${s}</option>`).join('');
+  const habibId = (state.endoClients.find(c => isHabib(c.name)) || {}).id;
+  const cur = j ? j.client_id : habibId;
+  openModal(j ? 'تعديل بيانات الجهاز' : 'جهاز جديد للصيانة', `
+    <label>المستشفى *</label><select id="e-client"><option value="">اختر المستشفى</option>${state.endoClients.map(c => `<option value="${c.id}" ${cur === c.id ? 'selected' : ''}>${esc(c.name)}</option>`).join('')}</select>
+    <div class="row"><div><label>نوع الجهاز</label><select id="e-dev">${opt(ENDO_DEVICES, j?.device_type)}</select></div>
+      <div><label>نوع الخدمة</label><select id="e-svc">${opt(ENDO_SERVICES, j?.service_type)}</select></div></div>
+    <div class="row"><div><label>الموديل</label><input id="e-model" value="${esc(j?.model || '')}"></div>
+      <div><label>الرقم التسلسلي</label><input id="e-sn" value="${esc(j?.serial_no || '')}"></div></div>
+    <label>الحالة</label><select id="e-status">${opt(ENDO_STATUS, j?.status)}</select>
+    <div class="row"><div><label>تاريخ الاستلام</label><input type="date" id="e-rec" value="${j?.received_date || today()}"></div>
+      <div><label>موعد التسليم المتوقع</label><input type="date" id="e-exp" value="${j?.expected_date || ''}"></div>
+      <div><label>تاريخ التسليم الفعلي</label><input type="date" id="e-del" value="${j?.delivered_date || ''}"></div></div>
+    <label>ملاحظات</label><textarea id="e-note" rows="2">${esc(j?.note || '')}</textarea>
+    <div class="modal-actions"><button class="btn btn-primary" id="e-save">حفظ</button>
+      ${j ? '<button class="btn btn-danger" id="e-delete">حذف</button>' : ''}<button class="btn btn-ghost" id="e-cancel">إلغاء</button></div>`, () => {
+    $('#e-cancel').onclick = closeModal;
+    $('#e-save').onclick = async () => {
+      const cid = $('#e-client').value; if (!cid) return toast('اختر المستشفى', true);
+      const st = $('#e-status').value, dl = $('#e-del').value || (st === 'تم التسليم' ? today() : null);
+      const row = { client_id: +cid, device_type: $('#e-dev').value, service_type: $('#e-svc').value, model: $('#e-model').value.trim(), serial_no: $('#e-sn').value.trim(),
+        status: st, received_date: $('#e-rec').value || today(), expected_date: $('#e-exp').value || null, delivered_date: dl, note: $('#e-note').value.trim(), updated_at: new Date().toISOString() };
+      const { error } = j ? await sb.from('endoscope_jobs').update(row).eq('id', j.id) : await sb.from('endoscope_jobs').insert(row);
+      if (error) return toast('تعذر الحفظ: ' + error.message, true);
+      closeModal(); toast('تم الحفظ ✓'); renderEndo();
+    };
+    if (j) $('#e-delete').onclick = () => confirmBox('حذف الجهاز', 'سيتم حذف هذا السجل نهائيًا.', async () => {
+      const { error } = await sb.from('endoscope_jobs').delete().eq('id', j.id);
+      if (error) return toast('تعذر الحذف: ' + error.message, true); toast('تم الحذف'); renderEndo(); });
+  });
 }
