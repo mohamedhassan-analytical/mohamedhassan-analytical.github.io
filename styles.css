@@ -258,3 +258,9 @@ th{background:#f8fafc}
 .sub-row td{background:#f8fafc;font-size:.88rem}
 
 .day-h{font-size:1rem;color:var(--primary);margin:1.2rem 0 .5rem;border-bottom:2px solid var(--primary-light);padding-bottom:.3rem}.month-sum{display:flex;flex-wrap:wrap;gap:.4rem;margin-bottom:.5rem}
+.badge-orange{background:#ffedd5;color:#c2410c}
+.endo-feature{border-right:5px solid var(--accent,#F77F00);margin-bottom:1rem;padding:1rem 1.2rem}
+.ef-head{display:flex;justify-content:space-between;align-items:center;gap:1rem;flex-wrap:wrap;margin-bottom:.6rem}
+.ef-head h3{margin:.4rem 0 0;font-size:1.3rem}
+.ef-nums{display:flex;gap:1.6rem}.ef-nums div{text-align:center}.ef-nums b{display:block;font-size:1.7rem;color:var(--primary)}.ef-nums span{font-size:.8rem;color:var(--muted)}
+.filters{display:flex;gap:.6rem;flex-wrap:wrap;margin:1rem 0}
