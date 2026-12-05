@@ -254,3 +254,5 @@ th{background:#f8fafc}
 @media (max-width:820px){.sidebar{width:100%}.table-wrap table{font-size:.8rem}}
 
 @media (max-width:820px){.nav.open .nav-secondary[data-view=analysis]{bottom:12.7rem}}
+
+.sub-row td{background:#f8fafc;font-size:.88rem}
