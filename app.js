@@ -1,0 +1,510 @@
+/* متابعة المبيعات — منطق التطبيق */
+const sb = supabase.createClient(SUPABASE_URL, SUPABASE_ANON_KEY);
+
+const state = { session: null, profile: null, view: 'dashboard', currentClient: null };
+const isOwner = () => state.profile && state.profile.role === 'owner';
+
+/* ---------- أدوات ---------- */
+const $ = s => document.querySelector(s);
+const esc = v => String(v ?? '').replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
+const localDate = d => d.getFullYear() + '-' + String(d.getMonth() + 1).padStart(2, '0') + '-' + String(d.getDate()).padStart(2, '0');
+const today = () => localDate(new Date());
+const thisMonth = () => today().slice(0, 7);
+function toast(msg, err) {
+  const t = $('#toast'); t.textContent = msg; t.className = 'toast' + (err ? ' err' : '');
+  setTimeout(() => t.classList.add('hidden'), 2600); t.classList.remove('hidden');
+}
+function openModal(title, bodyHtml, onMount) {
+  $('#modal-title').textContent = title; $('#modal-body').innerHTML = bodyHtml;
+  $('#modal-backdrop').classList.remove('hidden');
+  if (onMount) onMount($('#modal-body'));
+}
+function closeModal() { $('#modal-backdrop').classList.add('hidden'); }
+$('#modal-close').onclick = closeModal;
+$('#modal-backdrop').addEventListener('click', e => { if (e.target.id === 'modal-backdrop') closeModal(); });
+
+const fmtDate = d => d ? new Date(d + 'T00:00:00').toLocaleDateString('ar-EG-u-nu-latn', { year: 'numeric', month: 'long', day: 'numeric' }) : '—';
+const STATUS_LABEL = { 'نشط': 'عميل حالي', 'محتمل': 'عميل محتمل', 'متوقف': 'متوقف' };
+const fmtMonth = m => m ? new Date(m + '-01T00:00:00').toLocaleDateString('ar-EG-u-nu-latn', { year: 'numeric', month: 'long' }) : '—';
+const PAY_BADGE = { 'مسدد': 'badge-green', 'سداد جزئي': 'badge-amber', 'متأخر': 'badge-red', 'قيد المتابعة': 'badge-blue' };
+const PLAN_BADGE = { 'مخطط': 'badge-blue', 'تم': 'badge-green', 'ملغي': 'badge-gray' };
+
+/* ---------- دخول ---------- */
+async function boot() {
+  const { data: { session } } = await sb.auth.getSession();
+  if (session) await onSignedIn(session); else showLogin();
+  sb.auth.onAuthStateChange(async (_e, s) => { if (s) await onSignedIn(s); });
+}
+function showLogin() { $('#login-screen').classList.remove('hidden'); $('#app').classList.add('hidden'); }
+async function onSignedIn(session) {
+  if (state.session && state.session.user.id === session.user.id && state.profile) return;
+  state.session = session;
+  const { data: prof, error } = await sb.from('profiles').select('*').eq('id', session.user.id).maybeSingle();
+  if (error || !prof) { toast('لا يوجد ملف مستخدم لهذا الحساب', true); await sb.auth.signOut(); return; }
+  state.profile = prof;
+  $('#login-screen').classList.add('hidden'); $('#app').classList.remove('hidden');
+  $('#user-chip').innerHTML = `${esc(prof.display_name)}<small>${prof.role === 'owner' ? 'المالك' : 'مدير'}</small>`;
+  $('#role-banner').classList.toggle('hidden', prof.role === 'owner');
+  showView(state.view || 'dashboard');
+}
+$('#login-btn').onclick = async () => {
+  const email = $('#login-email').value.trim(), password = $('#login-password').value;
+  $('#login-error').classList.add('hidden');
+  if (!email || !password) return;
+  $('#login-btn').disabled = true; $('#login-btn').textContent = '...جاري الدخول';
+  const { error } = await sb.auth.signInWithPassword({ email, password });
+  $('#login-btn').disabled = false; $('#login-btn').textContent = 'دخول';
+  if (error) { const e = $('#login-error'); e.textContent = 'بيانات الدخول غير صحيحة'; e.classList.remove('hidden'); }
+};
+$('#login-password').addEventListener('keydown', e => { if (e.key === 'Enter') $('#login-btn').click(); });
+$('#logout-btn').onclick = async () => { await sb.auth.signOut(); state.session = null; state.profile = null; showLogin(); };
+
+/* ---------- التنقل ---------- */
+document.querySelectorAll('.nav-btn').forEach(b => b.onclick = () => showView(b.dataset.view));
+function showView(view) {
+  state.view = view;
+  document.querySelectorAll('.nav-btn').forEach(b => b.classList.toggle('active', b.dataset.view === view));
+  const v = $('#view'); v.innerHTML = '<div class="empty">...جاري التحميل</div>';
+  ({ dashboard: renderDashboard, clients: renderClients, client: renderClientDetail,
+     plan: renderPlan, report: renderReport, quantities: renderQuantities,
+     payments: renderPayments, catalog: renderCatalog }[view] || renderDashboard)();
+}
+
+/* ---------- الرئيسية ---------- */
+async function renderDashboard() {
+  const weekAgo = localDate(new Date(Date.now() - 7 * 864e5));
+  const [{ count: clientCount }, { count: weekVisits }, { data: upcoming }, { data: late }, { data: recentVisits }] = await Promise.all([
+    sb.from('clients').select('*', { count: 'exact', head: true }),
+    sb.from('visits').select('*', { count: 'exact', head: true }).gte('visit_date', weekAgo),
+    sb.from('visit_plan').select('*, clients(name)').eq('status', 'مخطط').gte('planned_date', today()).order('planned_date').limit(6),
+    sb.from('payments').select('*, clients(name)').eq('status', 'متأخر').order('updated_at', { ascending: false }).limit(6),
+    sb.from('visits').select('*, clients(name)').order('visit_date', { ascending: false }).order('id', { ascending: false }).limit(6),
+  ]);
+  $('#view').innerHTML = `
+    <div class="page-head"><div><h2>الرئيسية</h2><div class="sub">${fmtDate(today())}</div></div></div>
+    <div class="grid-stats">
+      <div class="stat"><div class="num">${clientCount ?? 0}</div><div class="lbl">إجمالي العملاء</div></div>
+      <div class="stat ok"><div class="num">${weekVisits ?? 0}</div><div class="lbl">زيارات آخر ٧ أيام</div></div>
+      <div class="stat warn"><div class="num">${(upcoming || []).length}</div><div class="lbl">زيارات مخططة قادمة</div></div>
+      <div class="stat danger"><div class="num">${(late || []).length}</div><div class="lbl">حسابات متأخرة السداد</div></div>
+    </div>
+    <div class="row" style="align-items:flex-start">
+      <div class="card"><h3>🗓️ الزيارات المخططة القادمة</h3>
+        ${(upcoming || []).length ? `<table><thead><tr><th>التاريخ</th><th>العميل</th><th>الغرض</th></tr></thead><tbody>
+          ${upcoming.map(p => `<tr><td>${fmtDate(p.planned_date)}</td><td>${esc(p.clients?.name)}</td><td>${esc(p.purpose)}</td></tr>`).join('')}
+        </tbody></table>` : '<div class="empty">لا توجد زيارات مخططة قادمة</div>'}
+      </div>
+      <div class="card"><h3>🕒 أحدث الزيارات</h3>
+        ${(recentVisits || []).length ? `<table><thead><tr><th>التاريخ</th><th>العميل</th><th>ملخص</th></tr></thead><tbody>
+          ${recentVisits.map(v => `<tr><td>${fmtDate(v.visit_date)}</td><td>${esc(v.clients?.name)}</td><td>${esc((v.summary || '').slice(0, 60))}${(v.summary || '').length > 60 ? '…' : ''}</td></tr>`).join('')}
+        </tbody></table>` : '<div class="empty">لا توجد زيارات مسجلة بعد</div>'}
+      </div>
+    </div>`;
+}
+
+/* ---------- العملاء ---------- */
+async function renderClients() {
+  const [{ data: clients }, { data: visits }, { data: payments }] = await Promise.all([
+    sb.from('clients').select('*').order('name'),
+    sb.from('visits').select('client_id, visit_date').order('visit_date', { ascending: false }),
+    sb.from('payments').select('client_id, status').order('updated_at', { ascending: false }),
+  ]);
+  const lastVisit = {}, pay = {};
+  (visits || []).forEach(v => { if (!lastVisit[v.client_id]) lastVisit[v.client_id] = v.visit_date; });
+  (payments || []).forEach(p => { if (!pay[p.client_id]) pay[p.client_id] = p.status; });
+  const cur = (clients || []).filter(c => c.status === 'نشط');
+  const pros = (clients || []).filter(c => c.status !== 'نشط');
+  if (!state.clientTab) state.clientTab = 'current';
+  $('#view').innerHTML = `
+    <div class="page-head"><div><h2>العملاء</h2><div class="sub">${cur.length} عميل حالي · ${pros.length} عميل محتمل</div></div>
+      ${isOwner() ? '<button class="btn btn-primary" id="add-client">＋ عميل جديد</button>' : ''}</div>
+    <div class="tabs">
+      <button class="tab-btn ${state.clientTab === 'current' ? 'active' : ''}" data-tab="current">✅ العملاء الحاليون <span class="tab-count">${cur.length}</span></button>
+      <button class="tab-btn ${state.clientTab === 'prospect' ? 'active' : ''}" data-tab="prospect">🎯 العملاء المحتملون <span class="tab-count">${pros.length}</span></button>
+    </div>
+    <div class="toolbar"><input type="search" id="client-search" placeholder="🔍 بحث بالاسم أو المدينة..."></div>
+    <div class="card table-wrap"><table>
+      <thead><tr><th>الاسم</th><th>المدينة</th><th>النوع</th><th>آخر زيارة</th><th>حالة السداد</th></tr></thead>
+      <tbody id="clients-tbody"></tbody>
+    </table></div>`;
+  const draw = q => {
+    const base = state.clientTab === 'current' ? cur : pros;
+    const list = base.filter(c => !q || (c.name + ' ' + (c.city || '')).includes(q));
+    const emptyMsg = state.clientTab === 'current' ? 'لا يوجد عملاء حاليون' : 'لا يوجد عملاء محتملون';
+    $('#clients-tbody').innerHTML = list.length ? list.map(c => `
+      <tr class="clickable" data-id="${c.id}">
+        <td><b>${esc(c.name)}</b>${c.status === 'متوقف' ? ' <span class="badge badge-gray">متوقف</span>' : ''}</td><td>${esc(c.city || '—')}</td>
+        <td><span class="badge ${c.client_type === 'حكومي' ? 'badge-blue' : 'badge-teal'}">${esc(c.client_type)}</span></td>
+        <td>${lastVisit[c.id] ? fmtDate(lastVisit[c.id]) : '<span class="muted">لا زيارات</span>'}</td>
+        <td>${pay[c.id] ? `<span class="badge ${PAY_BADGE[pay[c.id]]}">${pay[c.id]}</span>` : '<span class="muted">—</span>'}</td>
+      </tr>`).join('') : `<tr><td colspan="5" class="empty">${q ? 'لا توجد نتائج' : emptyMsg}</td></tr>`;
+    document.querySelectorAll('#clients-tbody tr.clickable').forEach(tr =>
+      tr.onclick = () => { state.currentClient = tr.dataset.id; showView('client'); });
+  };
+  draw('');
+  document.querySelectorAll('.tab-btn').forEach(b => b.onclick = () => {
+    state.clientTab = b.dataset.tab;
+    document.querySelectorAll('.tab-btn').forEach(x => x.classList.toggle('active', x === b));
+    draw($('#client-search').value.trim());
+  });
+  $('#client-search').oninput = e => draw(e.target.value.trim());
+  if (isOwner()) $('#add-client').onclick = () => clientForm(null);
+}
+
+function clientForm(c) {
+  openModal(c ? 'تعديل عميل' : 'عميل جديد', `
+    <label>اسم العميل *</label><input id="f-name" value="${esc(c?.name || '')}">
+    <div class="row">
+      <div><label>المدينة</label><input id="f-city" value="${esc(c?.city || '')}"></div>
+      <div><label>النوع</label><select id="f-type">
+        <option ${c?.client_type === 'خاص' ? 'selected' : ''}>خاص</option>
+        <option ${c?.client_type === 'حكومي' ? 'selected' : ''}>حكومي</option></select></div>
+    </div>
+    <label>الحالة — «نشط» يظهر في العملاء الحاليين، و«محتمل» أو «متوقف» في المحتملين</label><select id="f-status">
+      ${['نشط', 'محتمل', 'متوقف'].map(s => `<option ${c?.status === s ? 'selected' : ''}>${s}</option>`).join('')}</select>
+    <label>ملاحظات</label><textarea id="f-notes" rows="2">${esc(c?.notes || '')}</textarea>
+    <div class="modal-actions">
+      <button class="btn btn-primary" id="f-save">حفظ</button>
+      <button class="btn btn-ghost" id="f-cancel">إلغاء</button>
+    </div>`, () => {
+    $('#f-cancel').onclick = closeModal;
+    $('#f-save').onclick = async () => {
+      const name = $('#f-name').value.trim(); if (!name) return toast('الاسم مطلوب', true);
+      const row = { name, city: $('#f-city').value.trim(), client_type: $('#f-type').value, status: $('#f-status').value, notes: $('#f-notes').value.trim(), updated_at: new Date().toISOString() };
+      const { error } = c ? await sb.from('clients').update(row).eq('id', c.id) : await sb.from('clients').insert(row);
+      if (error) return toast('تعذر الحفظ: ' + error.message, true);
+      closeModal(); toast('تم الحفظ ✓');
+      state.view === 'client' ? renderClientDetail() : renderClients();
+    };
+  });
+}
+
+/* ---------- صفحة العميل ---------- */
+async function renderClientDetail() {
+  const id = state.currentClient;
+  const [{ data: c }, { data: contacts }, { data: visits }, { data: pays }, { data: notes }, { data: qty }, { data: items }] = await Promise.all([
+    sb.from('clients').select('*').eq('id', id).single(),
+    sb.from('contacts').select('*').eq('client_id', id).order('id'),
+    sb.from('visits').select('*').eq('client_id', id).order('visit_date', { ascending: false }).order('id', { ascending: false }),
+    sb.from('payments').select('*').eq('client_id', id).order('updated_at', { ascending: false }),
+    sb.from('notes').select('*').eq('client_id', id).order('created_at', { ascending: false }),
+    sb.from('quantities').select('*, items(name)').eq('client_id', id).order('month', { ascending: false }),
+    sb.from('items').select('*').order('name'),
+  ]);
+  if (!c) { toast('العميل غير موجود', true); return showView('clients'); }
+  const { data: profs } = await sb.from('profiles').select('id, display_name');
+  const pmap = {}; (profs || []).forEach(p => pmap[p.id] = p.display_name);
+  const lastV = (visits || [])[0];
+  $('#view').innerHTML = `
+    <div class="page-head">
+      <div><button class="btn btn-ghost btn-sm" id="back">→ رجوع للعملاء</button></div>
+      ${isOwner() ? `<div class="row" style="flex:0"><button class="btn btn-ghost btn-sm" id="move-client">${c.status === 'نشط' ? '🎯 نقل إلى المحتملين' : '✅ نقل إلى الحاليين'}</button>
+        <button class="btn btn-ghost btn-sm" id="edit-client">✏️ تعديل</button>
+        <button class="btn btn-danger btn-sm" id="del-client">🗑️ حذف</button></div>` : ''}
+    </div>
+    <div class="card">
+      <div class="client-head"><h2>${esc(c.name)}</h2>
+        <span class="badge ${c.client_type === 'حكومي' ? 'badge-blue' : 'badge-teal'}">${esc(c.client_type)}</span></div>
+      <div class="kv">
+        <div><small>المدينة</small><b>${esc(c.city || '—')}</b></div>
+        <div><small>الحالة</small><b>${esc(STATUS_LABEL[c.status] || c.status || '—')}</b></div>
+        <div><small>آخر زيارة</small><b>${lastV ? fmtDate(lastV.visit_date) : 'لا زيارات'}</b></div>
+        <div><small>حالة السداد</small><b>${(pays || [])[0] ? esc(pays[0].status) : '—'}</b></div>
+      </div>
+      ${c.notes ? `<p class="muted" style="margin-top:.7rem">${esc(c.notes)}</p>` : ''}
+    </div>
+
+    <div class="card"><h3>👥 جهات التواصل ${isOwner() ? '<button class="btn btn-ghost btn-sm" id="add-contact">＋ إضافة</button>' : ''}</h3>
+      ${(contacts || []).length ? `<div class="table-wrap"><table><thead><tr><th>الاسم</th><th>الدور</th><th>الجوال</th><th>البريد</th>${isOwner() ? '<th></th>' : ''}</tr></thead><tbody>
+        ${contacts.map(t => `<tr><td><b>${esc(t.name)}</b></td><td>${esc(t.role)}</td><td dir="ltr" style="text-align:right">${esc(t.phone)}</td><td dir="ltr" style="text-align:right">${esc(t.email)}</td>
+          ${isOwner() ? `<td><button class="icon-btn del-contact" data-id="${t.id}">🗑️</button></td>` : ''}</tr>`).join('')}
+      </tbody></table></div>` : '<div class="empty">لا توجد جهات تواصل</div>'}
+    </div>
+
+    <div class="card"><h3>🕒 الزيارات ${isOwner() ? '<button class="btn btn-ghost btn-sm" id="add-visit">＋ تسجيل زيارة</button>' : ''}</h3>
+      ${(visits || []).length ? visits.map(v => `
+        <div class="visit-box"><h4>${fmtDate(v.visit_date)}</h4><p>${esc(v.summary)}</p>
+          ${v.outcome ? `<div class="outcome">النتيجة: ${esc(v.outcome)}</div>` : ''}
+          ${isOwner() ? `<button class="btn btn-danger btn-sm del-visit" data-id="${v.id}" style="margin-top:.4rem">حذف</button>` : ''}</div>`).join('')
+        : '<div class="empty">لا توجد زيارات مسجلة</div>'}
+    </div>
+
+    <div class="card"><h3>📦 الكميات الشهرية</h3>
+      ${(qty || []).length ? `<div class="table-wrap"><table><thead><tr><th>الشهر</th><th>الصنف</th><th>الكمية</th></tr></thead><tbody>
+        ${qty.slice(0, 30).map(q => `<tr><td>${fmtMonth(q.month)}</td><td>${esc(q.items?.name)}</td><td><b>${q.quantity}</b></td></tr>`).join('')}
+      </tbody></table></div>` : '<div class="empty">لا توجد كميات مسجلة — تُدار من صفحة الكميات الشهرية</div>'}
+    </div>
+
+    <div class="card"><h3>💳 السداد ${isOwner() ? '<button class="btn btn-ghost btn-sm" id="add-pay">＋ تحديث حالة</button>' : ''}</h3>
+      ${(pays || []).length ? pays.map(p => `
+        <div class="note-item"><span class="badge ${PAY_BADGE[p.status] || 'badge-gray'}">${esc(p.status)}</span>
+          ${p.month ? ` <b>${fmtMonth(p.month)}</b>` : ''} <span class="muted">· ${new Date(p.updated_at).toLocaleDateString('ar-EG-u-nu-latn')}</span>
+          ${p.note ? `<div>${esc(p.note)}</div>` : ''}</div>`).join('')
+        : '<div class="empty">لا توجد سجلات سداد</div>'}
+    </div>
+
+    <div class="card"><h3>📝 الملاحظات</h3>
+      <div class="row" style="align-items:flex-end">
+        <div style="flex:4"><input id="note-body" placeholder="أضف ملاحظة..."></div>
+        <div style="flex:0"><button class="btn btn-primary" id="add-note">إضافة</button></div>
+      </div>
+      <div style="margin-top:1rem">
+      ${(notes || []).length ? notes.map(n => `
+        <div class="note-item"><div class="meta">${esc(pmap[n.author_id] || '—')} · ${new Date(n.created_at).toLocaleString('ar-EG-u-nu-latn')}</div>${esc(n.body)}</div>`).join('')
+        : '<div class="empty">لا توجد ملاحظات</div>'}
+      </div>
+    </div>`;
+
+  $('#back').onclick = () => showView('clients');
+  $('#add-note').onclick = async () => {
+    const body = $('#note-body').value.trim(); if (!body) return;
+    const { error } = await sb.from('notes').insert({ client_id: id, author_id: state.session.user.id, body });
+    if (error) return toast('تعذرت الإضافة: ' + error.message, true);
+    toast('تمت الإضافة ✓'); renderClientDetail();
+  };
+  if (!isOwner()) return;
+  $('#move-client').onclick = async () => {
+    const ns = c.status === 'نشط' ? 'محتمل' : 'نشط';
+    const { error } = await sb.from('clients').update({ status: ns, updated_at: new Date().toISOString() }).eq('id', id);
+    if (error) return toast('تعذر النقل: ' + error.message, true);
+    toast(ns === 'نشط' ? 'نُقل إلى العملاء الحاليين ✓' : 'نُقل إلى العملاء المحتملين ✓'); renderClientDetail();
+  };
+  $('#edit-client').onclick = () => clientForm(c);
+  $('#del-client').onclick = () => confirmBox('حذف العميل؟', 'سيُحذف العميل وكل بياناته (زيارات، كميات، سداد). لا يمكن التراجع.', async () => {
+    const { error } = await sb.from('clients').delete().eq('id', id);
+    if (error) return toast('تعذر الحذف: ' + error.message, true);
+    toast('تم الحذف'); showView('clients');
+  });
+  $('#add-contact').onclick = () => {
+    openModal('جهة تواصل جديدة', `
+      <label>الاسم *</label><input id="fc-name">
+      <div class="row"><div><label>الدور (مشتريات، مستودع، طبيب...)</label><input id="fc-role"></div>
+      <div><label>الجوال</label><input id="fc-phone" dir="ltr"></div></div>
+      <label>البريد</label><input id="fc-email" dir="ltr">
+      <div class="modal-actions"><button class="btn btn-primary" id="fc-save">حفظ</button><button class="btn btn-ghost" onclick="document.querySelector('#modal-close').click()">إلغاء</button></div>`, () => {
+      $('#fc-save').onclick = async () => {
+        const name = $('#fc-name').value.trim(); if (!name) return toast('الاسم مطلوب', true);
+        const { error } = await sb.from('contacts').insert({ client_id: id, name, role: $('#fc-role').value.trim(), phone: $('#fc-phone').value.trim(), email: $('#fc-email').value.trim() });
+        if (error) return toast('تعذر الحفظ: ' + error.message, true);
+        closeModal(); toast('تم الحفظ ✓'); renderClientDetail();
+      };
+    });
+  };
+  document.querySelectorAll('.del-contact').forEach(b => b.onclick = async () => {
+    await sb.from('contacts').delete().eq('id', b.dataset.id); toast('تم الحذف'); renderClientDetail();
+  });
+  $('#add-visit').onclick = () => {
+    openModal('تسجيل زيارة', `
+      <label>التاريخ</label><input type="date" id="fv-date" value="${today()}">
+      <label>ملخص الزيارة *</label><textarea id="fv-summary" rows="4" placeholder="من قابلت، ماذا حدث..."></textarea>
+      <label>النتيجة / الخطوة التالية</label><input id="fv-outcome">
+      <div class="modal-actions"><button class="btn btn-primary" id="fv-save">حفظ</button><button class="btn btn-ghost" onclick="document.querySelector('#modal-close').click()">إلغاء</button></div>`, () => {
+      $('#fv-save').onclick = async () => {
+        const summary = $('#fv-summary').value.trim(); if (!summary) return toast('الملخص مطلوب', true);
+        const { error } = await sb.from('visits').insert({ client_id: id, visit_date: $('#fv-date').value || today(), summary, outcome: $('#fv-outcome').value.trim(), created_by: state.session.user.id });
+        if (error) return toast('تعذر الحفظ: ' + error.message, true);
+        closeModal(); toast('تم التسجيل ✓'); renderClientDetail();
+      };
+    });
+  };
+  document.querySelectorAll('.del-visit').forEach(b => b.onclick = async () => {
+    await sb.from('visits').delete().eq('id', b.dataset.id); toast('تم الحذف'); renderClientDetail();
+  });
+  $('#add-pay').onclick = () => {
+    openModal('تحديث حالة السداد', `
+      <label>الشهر (اختياري)</label><input type="month" id="fp-month">
+      <label>الحالة</label><select id="fp-status">${Object.keys(PAY_BADGE).map(s => `<option>${s}</option>`).join('')}</select>
+      <label>ملاحظة</label><input id="fp-note">
+      <div class="modal-actions"><button class="btn btn-primary" id="fp-save">حفظ</button><button class="btn btn-ghost" onclick="document.querySelector('#modal-close').click()">إلغاء</button></div>`, () => {
+      $('#fp-save').onclick = async () => {
+        const { error } = await sb.from('payments').insert({ client_id: id, month: $('#fp-month').value || '', status: $('#fp-status').value, note: $('#fp-note').value.trim(), updated_at: new Date().toISOString() });
+        if (error) return toast('تعذر الحفظ: ' + error.message, true);
+        closeModal(); toast('تم الحفظ ✓'); renderClientDetail();
+      };
+    });
+  };
+}
+
+function confirmBox(title, msg, onYes) {
+  openModal(title, `<p style="line-height:1.8">${esc(msg)}</p>
+    <div class="modal-actions"><button class="btn btn-danger" id="cb-yes">تأكيد الحذف</button>
+    <button class="btn btn-ghost" id="cb-no">إلغاء</button></div>`, () => {
+    $('#cb-no').onclick = closeModal;
+    $('#cb-yes').onclick = async () => { closeModal(); await onYes(); };
+  });
+}
+
+/* ---------- خطة الزيارات ---------- */
+async function renderPlan() {
+  const [{ data: plan }, { data: clients }] = await Promise.all([
+    sb.from('visit_plan').select('*, clients(name)').order('planned_date'),
+    sb.from('clients').select('id, name').order('name'),
+  ]);
+  $('#view').innerHTML = `
+    <div class="page-head"><div><h2>خطة الزيارات</h2><div class="sub">جدولة الزيارات القادمة</div></div>
+      ${isOwner() ? '<button class="btn btn-primary" id="add-plan">＋ زيارة مخططة</button>' : ''}</div>
+    <div class="card table-wrap">
+      ${(plan || []).length ? `<table><thead><tr><th>التاريخ</th><th>العميل</th><th>الغرض</th><th>الحالة</th>${isOwner() ? '<th></th>' : ''}</tr></thead><tbody>
+        ${plan.map(p => `<tr class="${p.planned_date < today() && p.status === 'مخطط' ? '' : ''}">
+          <td>${fmtDate(p.planned_date)}${p.planned_date < today() && p.status === 'مخطط' ? ' <span class="badge badge-red">فائتة</span>' : ''}</td>
+          <td><b>${esc(p.clients?.name)}</b></td><td>${esc(p.purpose)}</td>
+          <td><span class="badge ${PLAN_BADGE[p.status]}">${esc(p.status)}</span></td>
+          ${isOwner() ? `<td style="white-space:nowrap">
+            ${p.status === 'مخطط' ? `<button class="btn btn-primary btn-sm plan-done" data-id="${p.id}">تمت ✓</button>` : ''}
+            <button class="icon-btn plan-del" data-id="${p.id}">🗑️</button></td>` : ''}
+        </tr>`).join('')}</tbody></table>` : '<div class="empty">لا توجد زيارات مخططة</div>'}
+    </div>`;
+  if (!isOwner()) return;
+  $('#add-plan').onclick = () => {
+    if (!(clients || []).length) return toast('أضف عميلًا أولًا', true);
+    openModal('زيارة مخططة جديدة', `
+      <label>العميل</label><select id="fp-client">${clients.map(c => `<option value="${c.id}">${esc(c.name)}</option>`).join('')}</select>
+      <label>التاريخ</label><input type="date" id="fp-date" value="${today()}">
+      <label>الغرض</label><input id="fp-purpose" placeholder="متابعة، تسليم، تحصيل...">
+      <div class="modal-actions"><button class="btn btn-primary" id="fp-save">حفظ</button><button class="btn btn-ghost" onclick="document.querySelector('#modal-close').click()">إلغاء</button></div>`, () => {
+      $('#fp-save').onclick = async () => {
+        const { error } = await sb.from('visit_plan').insert({ client_id: $('#fp-client').value, planned_date: $('#fp-date').value, purpose: $('#fp-purpose').value.trim() });
+        if (error) return toast('تعذر الحفظ: ' + error.message, true);
+        closeModal(); toast('تمت الإضافة ✓'); renderPlan();
+      };
+    });
+  };
+  document.querySelectorAll('.plan-done').forEach(b => b.onclick = async () => {
+    await sb.from('visit_plan').update({ status: 'تم' }).eq('id', b.dataset.id); toast('تم ✓'); renderPlan();
+  });
+  document.querySelectorAll('.plan-del').forEach(b => b.onclick = async () => {
+    await sb.from('visit_plan').delete().eq('id', b.dataset.id); toast('تم الحذف'); renderPlan();
+  });
+}
+
+/* ---------- التقرير اليومي ---------- */
+async function renderReport() {
+  const date = $('#report-date')?.value || today();
+  const { data: visits } = await sb.from('visits').select('*, clients(name)').eq('visit_date', date).order('id');
+  $('#view').innerHTML = `
+    <div class="page-head"><div><h2>التقرير اليومي</h2><div class="sub">تقرير زيارات يوم محدد</div></div>
+      <div class="row" style="flex:0"><input type="date" id="report-date" value="${date}" style="width:auto">
+      <button class="btn btn-primary" id="print-report">🖨️ طباعة</button></div></div>
+    <div class="report-doc">
+      <div class="r-head"><h2>تقرير الزيارات اليومي</h2>
+        <div class="meta"><span>التاريخ: ${fmtDate(date)}</span><span>المنطقة: الرياض</span><span>إعداد: محمد حسن</span></div></div>
+      ${(visits || []).length ? visits.map(v => `
+        <div class="visit-box"><h4>${esc(v.clients?.name)}</h4><p>${esc(v.summary)}</p>
+          ${v.outcome ? `<div class="outcome">النتيجة: ${esc(v.outcome)}</div>` : ''}</div>`).join('')
+        : '<div class="empty">لا توجد زيارات مسجلة في هذا اليوم</div>'}
+    </div>`;
+  $('#report-date').onchange = renderReport;
+  $('#print-report').onclick = () => window.print();
+}
+
+/* ---------- الكميات الشهرية ---------- */
+async function renderQuantities() {
+  const month = $('#qty-month')?.value || thisMonth();
+  const [{ data: clients }, { data: items }, { data: qty }] = await Promise.all([
+    sb.from('clients').select('id, name').order('name'),
+    sb.from('items').select('*').order('name'),
+    sb.from('quantities').select('*').eq('month', month),
+  ]);
+  const map = {}; (qty || []).forEach(q => map[q.client_id + '_' + q.item_id] = q);
+  $('#view').innerHTML = `
+    <div class="page-head"><div><h2>الكميات الشهرية</h2><div class="sub">كميات كل عميل حسب الصنف — بدون أسعار</div></div>
+      <input type="month" id="qty-month" value="${month}" style="width:auto"></div>
+    <div class="card">
+      <h3>🧾 الأصناف ${isOwner() ? `<span class="row" style="flex:0;display:inline-flex;vertical-align:middle">
+        <input id="new-item" placeholder="صنف جديد" style="width:180px;display:inline-block">
+        <button class="btn btn-ghost btn-sm" id="add-item">＋ إضافة</button></span>` : ''}</h3>
+      ${(items || []).length ? items.map(i => `<span class="badge badge-gray" style="margin-left:.4rem">${esc(i.name)}${isOwner() ? ` <a href="#" class="del-item" data-id="${i.id}" style="color:#b91c1c;text-decoration:none"> ✕</a>` : ''}</span>`).join('') : '<div class="empty">لا توجد أصناف — أضف الأصناف أولًا</div>'}
+    </div>
+    <div class="card table-wrap">
+      ${(clients || []).length && (items || []).length ? `<table><thead><tr><th>العميل</th>${items.map(i => `<th>${esc(i.name)}</th>`).join('')}</tr></thead><tbody>
+        ${clients.map(c => `<tr><td><b>${esc(c.name)}</b></td>
+          ${items.map(i => { const q = map[c.id + '_' + i.id]; return isOwner()
+            ? `<td><input class="qty-input" type="number" min="0" data-c="${c.id}" data-i="${i.id}" value="${q ? q.quantity : ''}" placeholder="—"></td>`
+            : `<td style="text-align:center">${q ? q.quantity : '—'}</td>`; }).join('')}</tr>`).join('')}
+      </tbody></table>` : '<div class="empty">أضف عملاء وأصنافًا لعرض الجدول</div>'}
+    </div>`;
+  $('#qty-month').onchange = renderQuantities;
+  if (!isOwner()) return;
+  $('#add-item').onclick = async () => {
+    const name = $('#new-item').value.trim(); if (!name) return;
+    const { error } = await sb.from('items').insert({ name });
+    if (error) return toast('تعذرت الإضافة: ' + error.message, true);
+    toast('تمت الإضافة ✓'); renderQuantities();
+  };
+  document.querySelectorAll('.del-item').forEach(b => b.onclick = async e => {
+    e.preventDefault();
+    await sb.from('items').delete().eq('id', b.dataset.id); toast('تم الحذف'); renderQuantities();
+  });
+  document.querySelectorAll('.qty-input').forEach(inp => inp.onchange = async () => {
+    const val = inp.value === '' ? null : Number(inp.value);
+    const c = inp.dataset.c, i = inp.dataset.i;
+    if (val === null) { await sb.from('quantities').delete().eq('client_id', c).eq('item_id', i).eq('month', month); return; }
+    const { error } = await sb.from('quantities').upsert({ client_id: c, item_id: i, month, quantity: val }, { onConflict: 'client_id,item_id,month' });
+    if (error) return toast('تعذر الحفظ: ' + error.message, true);
+    toast('تم الحفظ ✓');
+  });
+}
+
+/* ---------- السداد ---------- */
+async function renderPayments() {
+  const [{ data: clients }, { data: pays }] = await Promise.all([
+    sb.from('clients').select('id, name, city').order('name'),
+    sb.from('payments').select('*').order('updated_at', { ascending: false }),
+  ]);
+  const latest = {}; (pays || []).forEach(p => { if (!latest[p.client_id]) latest[p.client_id] = p; });
+  const filter = $('#pay-filter')?.value || '';
+  const rows = (clients || []).map(c => ({ c, p: latest[c.id] }))
+    .filter(r => !filter || (r.p && r.p.status === filter) || (filter === 'بدون سجل' && !r.p));
+  $('#view').innerHTML = `
+    <div class="page-head"><div><h2>حالة السداد</h2><div class="sub">آخر حالة سداد مسجلة لكل عميل</div></div>
+      <select id="pay-filter" style="width:auto"><option value="">الكل</option>
+        ${Object.keys(PAY_BADGE).concat('بدون سجل').map(s => `<option ${filter === s ? 'selected' : ''}>${s}</option>`).join('')}</select></div>
+    <div class="card table-wrap"><table>
+      <thead><tr><th>العميل</th><th>المدينة</th><th>الحالة</th><th>الشهر</th><th>آخر تحديث</th><th>ملاحظة</th></tr></thead><tbody>
+      ${rows.length ? rows.map(({ c, p }) => `<tr class="clickable" data-id="${c.id}">
+        <td><b>${esc(c.name)}</b></td><td>${esc(c.city || '—')}</td>
+        <td>${p ? `<span class="badge ${PAY_BADGE[p.status]}">${esc(p.status)}</span>` : '<span class="muted">بدون سجل</span>'}</td>
+        <td>${p?.month ? fmtMonth(p.month) : '—'}</td>
+        <td class="muted">${p ? new Date(p.updated_at).toLocaleDateString('ar-EG-u-nu-latn') : '—'}</td>
+        <td>${esc(p?.note || '')}</td></tr>`).join('') : '<tr><td colspan="6" class="empty">لا توجد نتائج</td></tr>'}
+      </tbody></table></div>`;
+  $('#pay-filter').onchange = renderPayments;
+  document.querySelectorAll('tr.clickable').forEach(tr => tr.onclick = () => { state.currentClient = tr.dataset.id; showView('client'); });
+}
+
+boot();
+
+
+/* ---------- الكتالوج (خطوط الحماية 2025-2026) ---------- */
+async function renderCatalog() {
+  $('#view').innerHTML = '<div class="empty">جارِ التحميل…</div>';
+  const { data: rows, error: cerr } = await sb.from('catalog_products').select('id, data').order('id');
+  if (cerr) { $('#view').innerHTML = '<div class="empty">تعذر تحميل الكتالوج</div>'; return; }
+  const PRODUCTS = (rows || []).map(r => r.data);
+  const groups = {};
+  PRODUCTS.forEach(p => { (groups[p.group] = groups[p.group] || []).push(p); });
+  $('#view').innerHTML = `
+    <div class="page-head"><div><h2>كتالوج خطوط الحماية 2025-2026</h2><div class="sub">${PRODUCTS.length} صنف · <bdi>WEGO</bdi> / <bdi>SANXIN</bdi></div></div></div>
+    <div class="toolbar"><input type="search" id="cat-search" placeholder="🔍 بحث بالاسم أو المقاس..."></div>
+    <div id="cat-list"></div>`;
+  const draw = q => {
+    q = (q || '').trim().toLowerCase();
+    const html = Object.entries(groups).map(([g, list]) => {
+      const f = list.filter(p => !q || (p.name + ' ' + p.name_ar + ' ' + p.sizes + ' ' + p.brand).toLowerCase().includes(q));
+      if (!f.length) return '';
+      return `<div class="cat-group">${esc(g)}</div><div class="cat-grid">${f.map(p => `
+        <div class="cat-card">
+          <div class="cat-img"><img src="${p.src}" alt="${esc(p.name)}" loading="lazy"></div>
+          <div class="cat-body">
+            <div class="cat-badges"><span class="brand-tag">${esc(p.brand)}</span>${p.note ? `<span class="soon-tag">${esc(p.note)}</span>` : ''}</div>
+            <div class="cat-name">${esc(p.name)}</div>
+            <div class="cat-ar">${esc(p.name_ar)}</div>
+            ${p.sizes ? `<div class="cat-sizes">Sizes: ${esc(p.sizes)}</div>` : ''}
+            <div class="cat-feat">${esc(p.features)}</div>
+          </div></div>`).join('')}</div>`;
+    }).join('');
+    $('#cat-list').innerHTML = html || '<div class="empty">لا نتائج</div>';
+  };
+  draw('');
+  $('#cat-search').oninput = e => draw(e.target.value);
+}
