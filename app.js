@@ -555,7 +555,7 @@ async function renderPayments() {
 }
 
 /* ---------- تحليل البيانات ---------- */
-const REGION_OF = c => c === 'الرياض' ? 'الرياض' : (c === 'المنطقة الشرقية' || c === 'الأحساء') ? 'الشرقية' : 'الوسطى';
+const REGION_OF = c => (c === 'المنطقة الشرقية' || c === 'الأحساء') ? 'الشرقية' : 'الوسطى';
 const WEEKS_PER_MONTH = 4.33, SESSIONS_PER_SLOT_WEEK = 6, SESSIONS_PER_PATIENT_WEEK = 3;
 const numAfter = (t, label) => { const m = String(t || '').match(new RegExp(label + '\\s*:\\s*(\\d+)')); return m ? +m[1] : null; };
 const strAfter = (t, label) => { const m = String(t || '').match(new RegExp(label + '\\s*:\\s*([^|\\n]+)')); return m ? m[1].trim() : ''; };
@@ -576,11 +576,12 @@ async function renderAnalysis() {
   const third = Math.max(1, Math.ceil(have.length / 3));
   have.forEach((r, i) => r.opp = i < third ? 'عالية' : i < third * 2 ? 'متوسطة' : 'منخفضة');
   const tot = have.reduce((s, r) => s + r.sessions, 0);
-  const regions = ['الرياض', 'الوسطى', 'الشرقية'].map(g => {
-    const rs = rows.filter(r => r.region === g), hv = rs.filter(r => r.ok);
+  const mkRegion = (g, test, sub) => {
+    const rs = rows.filter(test), hv = rs.filter(r => r.ok);
     const s = hv.reduce((a, r) => a + r.sessions, 0);
-    return { g, n: rs.length, known: hv.length, machines: hv.reduce((a, r) => a + r.machines, 0), s, share: tot ? s / tot : 0, high: hv.filter(r => r.opp === 'عالية').length };
-  });
+    return { g, sub, n: rs.length, known: hv.length, machines: hv.reduce((a, r) => a + r.machines, 0), s, share: tot ? s / tot : 0, high: hv.filter(r => r.opp === 'عالية').length };
+  };
+  const regions = [mkRegion('الوسطى', r => r.region === 'الوسطى'), mkRegion('الرياض', r => r.city === 'الرياض', true), mkRegion('الشرقية', r => r.region === 'الشرقية')];
   regions.forEach(r => r.rate = r.share >= 0.4 ? 'عالية' : r.share >= 0.15 ? 'متوسطة' : 'منخفضة');
   const fmt = n => Number(n).toLocaleString('ar-EG-u-nu-latn');
   const OB = { 'عالية': 'badge-green', 'متوسطة': 'badge-amber', 'منخفضة': 'badge-gray' };
@@ -597,28 +598,28 @@ async function renderAnalysis() {
     </div>
     <div class="card"><h3>🗺️ المناطق</h3>
       <div class="table-wrap"><table><thead><tr><th>المنطقة</th><th>العملاء</th><th>أجهزة</th><th>جلسات / شهر</th><th>النسبة</th><th>عملاء فرصة عالية</th><th>الفرصة</th></tr></thead><tbody>
-      ${regions.map(r => `<tr><td><b>${r.g}</b></td><td>${r.n} <span class="muted">(${r.known} بياناتهم كاملة)</span></td><td>${fmt(r.machines)}</td><td>${fmt(r.s)}</td>
+      ${regions.map(r => `<tr class="${r.sub ? 'sub-row' : ''}"><td>${r.sub ? '↳ ' : ''}<b>${r.g}</b></td><td>${r.n} <span class="muted">(${r.known} بياناتهم كاملة)</span></td><td>${fmt(r.machines)}</td><td>${fmt(r.s)}</td>
         <td><div class="bar" style="min-width:90px"><i style="width:${Math.round(r.share * 100)}%"></i></div> ${Math.round(r.share * 100)}٪</td><td>${r.high}</td><td><span class="badge ${OB[r.rate]}">${r.rate}</span></td></tr>`).join('')}
       </tbody></table></div>
-      <p class="muted" style="margin-top:.6rem">الرياض = الرياض. الوسطى = القصيم والخرج. الشرقية = المنطقة الشرقية والأحساء.</p></div>
+      <p class="muted" style="margin-top:.6rem">الوسطى = الرياض والقصيم والخرج (الرياض معروضة كصف فرعي داخلها). الشرقية = المنطقة الشرقية والأحساء.</p></div>
     <div class="card"><h3>📦 الاستهلاك الإجمالي الشهري المقدّر (كل العملاء)</h3>
       <div class="table-wrap"><table><thead><tr><th>الصنف</th><th>الكمية / شهر</th><th>الأساس</th></tr></thead><tbody>
         <tr><td>فلاتر الغسيل (Dialyzers)</td><td><b>${fmt(tot)}</b></td><td>١ لكل جلسة</td></tr>
         <tr><td>خطوط الدم (Blood lines)</td><td><b>${fmt(tot)}</b></td><td>١ لكل جلسة</td></tr>
-        <tr><td>إبر الفستولا (AVF needles)</td><td><b>${fmt(tot)}</b></td><td>طقم لكل جلسة</td></tr>
+        <tr><td>إبر الفستولا (AVF needles)</td><td><b>${fmt(tot * 2)}</b></td><td>٢ لكل جلسة (الذراعان)</td></tr>
         <tr><td>محلول / بودرة البيكربونات</td><td><b>${fmt(tot)}</b></td><td>١ لكل جلسة</td></tr>
       </tbody></table></div>
       <h3 style="margin-top:1.2rem">🧾 الطلبات المسجلة فعلًا</h3>
       ${ordList.length ? `<div class="table-wrap"><table><thead><tr><th>الصنف</th><th>إجمالي الكمية</th></tr></thead><tbody>${ordList.map(([n, q]) => `<tr><td>${esc(n)}</td><td><b>${fmt(q)}</b></td></tr>`).join('')}</tbody></table></div>` : '<div class="empty">لا توجد طلبات مسجلة بعد</div>'}
     </div>
     <div class="card"><h3>👥 تحليل كل عميل</h3>
-      <div class="toolbar"><input type="search" id="an-search" placeholder="🔍 بحث بالاسم..."><select id="an-reg" style="max-width:160px"><option value="">كل المناطق</option><option>الرياض</option><option>الوسطى</option><option>الشرقية</option></select></div>
+      <div class="toolbar"><input type="search" id="an-search" placeholder="🔍 بحث بالاسم..."><select id="an-reg" style="max-width:160px"><option value="">كل المناطق</option><option value="الوسطى">الوسطى (كلها)</option><option value="الرياض">الرياض فقط</option><option value="الشرقية">الشرقية</option></select></div>
       <div class="table-wrap"><table><thead><tr><th>العميل</th><th>المنطقة</th><th>أجهزة</th><th>ورديات</th><th>مرضى (تقدير)</th><th>جلسات / شهر</th><th>الفرصة</th><th>الوضع</th></tr></thead><tbody id="an-body"></tbody></table></div>
       <p class="muted" style="margin-top:.6rem">طريقة الحساب: كل جهاز يعمل (عدد الورديات) في اليوم، ٦ أيام في الأسبوع، بطاقة كاملة. جلسات الشهر = أجهزة × ورديات × ٦ × ٤٫٣٣. المريض يحضر ٣ مرات أسبوعيًا، فالمرضى = أجهزة × ورديات × ٢. هذا أقصى استهلاك نظري. الاستهلاك الفعلي أقل حسب نسبة التشغيل. الفرصة: أعلى ثلث جلسات = عالية، الثلث الأوسط = متوسطة، الأخير = منخفضة. لا توجد أسعار في النظام، فالفرصة تقاس بالحجم لا بالهامش.</p></div>`;
   const draw = () => {
     const q = $('#an-search').value.trim().toLowerCase(), g = $('#an-reg').value;
-    const list = rows.filter(r => (!g || r.region === g) && (!q || r.name.toLowerCase().includes(q))).sort((x, y) => (y.sessions ?? -1) - (x.sessions ?? -1));
-    $('#an-body').innerHTML = list.map(r => `<tr class="clickable" data-id="${r.id}"><td><b class="nm">${esc(r.name)}</b></td><td>${r.region}</td><td>${r.machines ?? '—'}</td><td>${r.shifts ?? '—'}</td><td>${r.ok ? fmt(r.patients) : '—'}</td><td>${r.ok ? fmt(r.sessions) : '—'}</td>
+    const list = rows.filter(r => (!g || (g === 'الرياض' ? r.city === 'الرياض' : r.region === g)) && (!q || r.name.toLowerCase().includes(q))).sort((x, y) => (y.sessions ?? -1) - (x.sessions ?? -1));
+    $('#an-body').innerHTML = list.map(r => `<tr class="clickable" data-id="${r.id}"><td><b class="nm">${esc(r.name)}</b></td><td>${r.city === 'الرياض' ? 'الوسطى · الرياض' : r.region}</td><td>${r.machines ?? '—'}</td><td>${r.shifts ?? '—'}</td><td>${r.ok ? fmt(r.patients) : '—'}</td><td>${r.ok ? fmt(r.sessions) : '—'}</td>
       <td>${r.ok ? `<span class="badge ${OB[r.opp]}">${r.opp}</span>` : '<span class="badge badge-gray">بيانات ناقصة</span>'}</td><td class="muted">${esc(r.file || '—')}</td></tr>`).join('') || '<tr><td colspan="8" class="empty">لا نتائج</td></tr>';
     document.querySelectorAll('#an-body tr.clickable').forEach(tr => tr.onclick = () => { state.currentClient = tr.dataset.id; showView('client'); });
   };
