@@ -199,7 +199,7 @@ function clientForm(c) {
 /* ---------- صفحة العميل ---------- */
 async function renderClientDetail() {
   const id = state.currentClient;
-  const [{ data: c }, { data: contacts }, { data: visits }, { data: pays }, { data: notes }, { data: qty }, { data: items }] = await Promise.all([
+  const [{ data: c }, { data: contacts }, { data: visits }, { data: pays }, { data: notes }, { data: qty }, { data: items }, { data: orders }] = await Promise.all([
     sb.from('clients').select('*').eq('id', id).single(),
     sb.from('contacts').select('*').eq('client_id', id).order('id'),
     sb.from('visits').select('*').eq('client_id', id).order('visit_date', { ascending: false }).order('id', { ascending: false }),
@@ -207,6 +207,7 @@ async function renderClientDetail() {
     sb.from('notes').select('*').eq('client_id', id).order('created_at', { ascending: false }),
     sb.from('quantities').select('*, items(name)').eq('client_id', id).order('month', { ascending: false }),
     sb.from('items').select('*').order('name'),
+    sb.from('client_orders').select('*, client_order_items(*)').eq('client_id', id).order('order_date', { ascending: false }).order('id', { ascending: false }),
   ]);
   if (!c) { toast('العميل غير موجود', true); return showView('clients'); }
   const { data: profs } = await sb.from('profiles').select('id, display_name');
@@ -244,6 +245,17 @@ async function renderClientDetail() {
           ${v.outcome ? `<div class="outcome">النتيجة: ${esc(v.outcome)}</div>` : ''}
           ${isOwner() ? `<button class="btn btn-danger btn-sm del-visit" data-id="${v.id}" style="margin-top:.4rem">حذف</button>` : ''}</div>`).join('')
         : '<div class="empty">لا توجد زيارات مسجلة</div>'}
+    </div>
+
+    <div class="card"><h3>🧾 الطلبات ${isOwner() ? '<button class="btn btn-primary btn-sm" id="add-order">＋ تسجيل طلب</button>' : ''}</h3>
+      ${(orders || []).length ? orders.map(o => { const its = o.client_order_items || []; const priced = its.filter(i => i.unit_price != null); const tot = priced.reduce((s, i) => s + Number(i.quantity) * Number(i.unit_price), 0);
+        return `<div class="order-box"><div class="order-head"><b>${fmtDate(o.order_date)}</b><span class="muted">${its.length} صنف</span>
+          ${isOwner() ? `<button class="icon-btn del-order" data-id="${o.id}" aria-label="حذف الطلب">🗑️</button>` : ''}</div>
+          <table class="order-table"><thead><tr><th>الصنف</th><th>الكمية</th><th>السعر</th></tr></thead><tbody>
+          ${its.map(i => `<tr><td>${esc(i.product_name)}</td><td><b>${Number(i.quantity)}</b></td><td>${i.unit_price != null ? Number(i.unit_price) : '—'}</td></tr>`).join('')}</tbody></table>
+          ${priced.length ? `<div class="order-total">إجمالي الأصناف المسعّرة: <b>${tot}</b></div>` : ''}
+          ${o.note ? `<div class="muted">${esc(o.note)}</div>` : ''}</div>`; }).join('')
+        : '<div class="empty">لا توجد طلبات مسجلة</div>'}
     </div>
 
     <div class="card"><h3>📦 الكميات الشهرية</h3>
@@ -327,6 +339,38 @@ async function renderClientDetail() {
   document.querySelectorAll('.del-visit').forEach(b => b.onclick = async () => {
     await sb.from('visits').delete().eq('id', b.dataset.id); toast('تم الحذف'); renderClientDetail();
   });
+  $('#add-order').onclick = async () => {
+    const { data: cp } = await sb.from('catalog_products').select('data');
+    const names = (cp || []).map(r => r.data.name);
+    const rowHtml = () => `<div class="oi-row"><input class="oi-name" list="oi-names" placeholder="اسم الصنف"><input class="oi-qty" type="number" min="1" step="any" placeholder="الكمية" inputmode="decimal"><input class="oi-price" type="number" min="0" step="any" placeholder="السعر (اختياري)" inputmode="decimal"><button type="button" class="icon-btn oi-rm" aria-label="حذف">✕</button></div>`;
+    openModal('تسجيل طلب جديد', `
+      <datalist id="oi-names">${names.map(n => `<option value="${esc(n)}">`).join('')}</datalist>
+      <label>تاريخ الطلب</label><input type="date" id="fo-date" value="${today()}">
+      <label>الأصناف</label><div id="oi-rows">${rowHtml()}</div>
+      <button type="button" class="btn btn-ghost btn-sm" id="oi-add" style="margin-top:.5rem">＋ صنف آخر</button>
+      <label>ملاحظة</label><input id="fo-note">
+      <div class="modal-actions"><button class="btn btn-primary" id="fo-save">حفظ الطلب</button><button class="btn btn-ghost" onclick="document.querySelector('#modal-close').click()">إلغاء</button></div>`, () => {
+      const wire = () => document.querySelectorAll('.oi-rm').forEach(b => b.onclick = () => { if (document.querySelectorAll('.oi-row').length > 1) b.parentElement.remove(); });
+      wire();
+      $('#oi-add').onclick = () => { $('#oi-rows').insertAdjacentHTML('beforeend', rowHtml()); wire(); };
+      $('#fo-save').onclick = async () => {
+        const lines = [...document.querySelectorAll('.oi-row')].map(r => ({ name: r.querySelector('.oi-name').value.trim(), q: r.querySelector('.oi-qty').value, p: r.querySelector('.oi-price').value })).filter(l => l.name || l.q);
+        if (!lines.length) return toast('أضف صنفًا واحدًا على الأقل', true);
+        if (lines.some(l => !l.name || !(Number(l.q) > 0))) return toast('كل صنف يحتاج اسمًا وكمية أكبر من صفر', true);
+        $('#fo-save').disabled = true;
+        const { data: o, error } = await sb.from('client_orders').insert({ client_id: id, order_date: $('#fo-date').value || today(), note: $('#fo-note').value.trim() }).select('id').single();
+        if (error) { $('#fo-save').disabled = false; return toast('تعذر الحفظ: ' + error.message, true); }
+        const { error: e2 } = await sb.from('client_order_items').insert(lines.map(l => ({ order_id: o.id, product_name: l.name, quantity: Number(l.q), unit_price: l.p === '' ? null : Number(l.p) })));
+        if (e2) { await sb.from('client_orders').delete().eq('id', o.id); $('#fo-save').disabled = false; return toast('تعذر حفظ الأصناف: ' + e2.message, true); }
+        closeModal(); toast('تم تسجيل الطلب ✓'); renderClientDetail();
+      };
+    });
+  };
+  document.querySelectorAll('.del-order').forEach(b => b.onclick = () => confirmBox('حذف الطلب؟', 'سيُحذف الطلب وأصنافه.', async () => {
+    const { error } = await sb.from('client_orders').delete().eq('id', b.dataset.id);
+    if (error) return toast('تعذر الحذف: ' + error.message, true);
+    toast('تم الحذف'); renderClientDetail();
+  }));
   $('#add-pay').onclick = () => {
     openModal('تحديث حالة السداد', `
       <label>الشهر (اختياري)</label><input type="month" id="fp-month">
@@ -501,11 +545,26 @@ boot();
 
 
 /* ---------- الكتالوج (خطوط الحماية 2025-2026) ---------- */
+const BROCHURE = {
+  0: [['WEGO Low flux series', 'https://www.wego-healthcare.com/en/index/Product/info.html?cate=24&id=16']],
+  1: [['WEGO Low flux high performance series', 'https://www.wego-healthcare.com/en/index/Product/info.html?cate=24&id=8']],
+  2: [['WEGO Middle flux series', 'https://www.wego-healthcare.com/en/index/Product/info.html?cate=24&id=7']],
+  3: [['WEGO High flux series', 'https://www.wego-healthcare.com/en/index/Product/info.html?cate=24&id=5']],
+  4: [['WEGO HDF series', 'https://www.wego-healthcare.com/en/index/Product/info.html?cate=24&id=6']],
+  5: [['WEGO EH series', 'https://www.wego-healthcare.com/en/index/Product/info.html?cate=24&id=4']],
+  7: [['WEGO Solisent series', 'https://www.wego-healthcare.com/en/index/Product/info.html?cate=24&id=30']],
+  8: [['WEGO Solisent series', 'https://www.wego-healthcare.com/en/index/Product/info.html?cate=24&id=30']],
+  17: [['Sanxin Hemodialysis tubing set', 'https://www.sanxinmedtec.com/tubing-set-for-hemodialysis-product/']],
+  18: [['Sanxin Hemodialysis powder', 'https://www.sanxinmedtec.com/hemodialysis-powder-product/']],
+  20: [['Sanxin AV fistula needle', 'https://www.sanxinmedtec.com/disposable-av-fistula-needle-for-hemodialysis-use-product/']],
+};
+const WEGO_CAT_PDF = 'https://wegomedical.com/wp-content/uploads/2024/09/WEGO-Medical-Catalog.pdf';
+
 async function renderCatalog() {
   $('#view').innerHTML = '<div class="empty">جارِ التحميل…</div>';
   const { data: rows, error: cerr } = await sb.from('catalog_products').select('id, data').order('id');
   if (cerr) { $('#view').innerHTML = '<div class="empty">تعذر تحميل الكتالوج</div>'; return; }
-  const PRODUCTS = (rows || []).map(r => r.data);
+  const PRODUCTS = (rows || []).map(r => ({ ...r.data, _id: r.id }));
   const groups = {};
   PRODUCTS.forEach(p => { (groups[p.group] = groups[p.group] || []).push(p); });
   $('#view').innerHTML = `
@@ -518,7 +577,7 @@ async function renderCatalog() {
       const f = list.filter(p => !q || (p.name + ' ' + p.name_ar + ' ' + p.sizes + ' ' + p.brand).toLowerCase().includes(q));
       if (!f.length) return '';
       return `<div class="cat-group">${esc(g)}</div><div class="cat-grid">${f.map(p => `
-        <div class="cat-card">
+        <div class="cat-card clickable" data-pid="${p._id}" tabindex="0" role="button">
           <div class="cat-img"><img src="${p.src}" alt="${esc(p.name)}" loading="lazy"></div>
           <div class="cat-body">
             <div class="cat-badges"><span class="brand-tag">${esc(p.brand)}</span>${p.note ? `<span class="soon-tag">${esc(p.note)}</span>` : ''}</div>
@@ -529,6 +588,17 @@ async function renderCatalog() {
           </div></div>`).join('')}</div>`;
     }).join('');
     $('#cat-list').innerHTML = html || '<div class="empty">لا نتائج</div>';
+    document.querySelectorAll('.cat-card[data-pid]').forEach(el => el.onclick = () => {
+      const p = PRODUCTS.find(x => String(x._id) === el.dataset.pid); if (!p) return;
+      const links = BROCHURE[p._id] || [];
+      openModal(p.name, `<div class="bro"><div class="bro-img"><img src="${p.src}" alt="${esc(p.name)}"></div>
+        <div class="cat-badges"><span class="brand-tag">${esc(p.brand)}</span>${p.note ? `<span class="soon-tag">${esc(p.note)}</span>` : ''}</div>
+        <div class="cat-ar">${esc(p.name_ar)}</div>
+        ${p.sizes ? `<div class="cat-sizes">Sizes: ${esc(p.sizes)}</div>` : ''}
+        <p class="cat-feat" style="margin:.6rem 0">${esc(p.features)}</p>
+        <div class="bro-links">${links.length ? links.map(([t, u]) => `<a class="btn btn-primary" target="_blank" rel="noopener noreferrer" href="${u}">📄 ${esc(t)} (الصفحة الرسمية)</a>`).join('') : '<div class="muted">لا يوجد رابط رسمي موثّق لهذا الصنف بعد.</div>'}
+        ${p.brand === 'WEGO' ? `<a class="btn btn-ghost" target="_blank" rel="noopener noreferrer" href="${WEGO_CAT_PDF}">كتالوج WEGO الرسمي (PDF)</a>` : ''}</div></div>`);
+    });
   };
   draw('');
   $('#cat-search').oninput = e => draw(e.target.value);
