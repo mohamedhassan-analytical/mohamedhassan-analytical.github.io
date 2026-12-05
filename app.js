@@ -77,7 +77,7 @@ function showView(view) {
   const v = $('#view'); v.innerHTML = '<div class="empty">...جاري التحميل</div>';
   ({ dashboard: renderDashboard, clients: renderClients, client: renderClientDetail,
      plan: renderPlan, report: renderReport, quantities: renderQuantities,
-     payments: renderPayments, catalog: renderCatalog }[view] || renderDashboard)();
+     payments: renderPayments, catalog: renderCatalog, analysis: renderAnalysis }[view] || renderDashboard)();
 }
 
 /* ---------- الرئيسية ---------- */
@@ -340,21 +340,34 @@ async function renderClientDetail() {
     await sb.from('visits').delete().eq('id', b.dataset.id); toast('تم الحذف'); renderClientDetail();
   });
   $('#add-order').onclick = async () => {
-    const { data: cp } = await sb.from('catalog_products').select('data');
-    const names = (cp || []).map(r => r.data.name);
-    const rowHtml = () => `<div class="oi-row"><input class="oi-name" list="oi-names" placeholder="اسم الصنف"><input class="oi-qty" type="number" min="1" step="any" placeholder="الكمية" inputmode="decimal"><input class="oi-price" type="number" min="0" step="any" placeholder="السعر (اختياري)" inputmode="decimal"><button type="button" class="icon-btn oi-rm" aria-label="حذف">✕</button></div>`;
+    const { data: cp } = await sb.from('catalog_products').select('id, data').order('id');
+    const prods = (cp || []).map(r => r.data);
+    const rowHtml = () => `<div class="oi-row"><select class="oi-prod"><option value="">اختر المنتج…</option>${prods.map((p, i) => `<option value="${i}">${esc(p.brand)} · ${esc(p.name)}</option>`).join('')}<option value="other">منتج آخر (اكتبه)…</option></select>
+      <select class="oi-size hidden"></select><input class="oi-other hidden" placeholder="اسم المنتج">
+      <input class="oi-qty" type="number" min="1" step="any" placeholder="الكمية" inputmode="decimal"><input class="oi-price" type="number" min="0" step="any" placeholder="السعر (اختياري)" inputmode="decimal"><button type="button" class="icon-btn oi-rm" aria-label="حذف">✕</button></div>`;
+    const wireRow = r => {
+      const sel = r.querySelector('.oi-prod'), sz = r.querySelector('.oi-size'), ot = r.querySelector('.oi-other');
+      sel.onchange = () => {
+        sz.classList.add('hidden'); ot.classList.add('hidden'); sz.innerHTML = '';
+        if (sel.value === 'other') ot.classList.remove('hidden');
+        else if (sel.value !== '') {
+          const sizes = String(prods[+sel.value].sizes || '').split(',').map(s => s.trim()).filter(Boolean);
+          if (sizes.length) { sz.innerHTML = '<option value="">الحجم…</option>' + sizes.map(s => `<option>${esc(s)}</option>`).join(''); sz.classList.remove('hidden'); }
+        }
+      };
+    };
+    const lineName = r => { const v = r.querySelector('.oi-prod').value; if (v === 'other') return r.querySelector('.oi-other').value.trim(); if (v === '') return ''; const p = prods[+v]; const s = r.querySelector('.oi-size').value; return p.name + (s ? ' ' + s : ''); };
     openModal('تسجيل طلب جديد', `
-      <datalist id="oi-names">${names.map(n => `<option value="${esc(n)}">`).join('')}</datalist>
       <label>تاريخ الطلب</label><input type="date" id="fo-date" value="${today()}">
       <label>الأصناف</label><div id="oi-rows">${rowHtml()}</div>
       <button type="button" class="btn btn-ghost btn-sm" id="oi-add" style="margin-top:.5rem">＋ صنف آخر</button>
       <label>ملاحظة</label><input id="fo-note">
       <div class="modal-actions"><button class="btn btn-primary" id="fo-save">حفظ الطلب</button><button class="btn btn-ghost" onclick="document.querySelector('#modal-close').click()">إلغاء</button></div>`, () => {
       const wire = () => document.querySelectorAll('.oi-rm').forEach(b => b.onclick = () => { if (document.querySelectorAll('.oi-row').length > 1) b.parentElement.remove(); });
-      wire();
-      $('#oi-add').onclick = () => { $('#oi-rows').insertAdjacentHTML('beforeend', rowHtml()); wire(); };
+      wire(); document.querySelectorAll('.oi-row').forEach(wireRow);
+      $('#oi-add').onclick = () => { $('#oi-rows').insertAdjacentHTML('beforeend', rowHtml()); wire(); wireRow(document.querySelector('#oi-rows').lastElementChild); };
       $('#fo-save').onclick = async () => {
-        const lines = [...document.querySelectorAll('.oi-row')].map(r => ({ name: r.querySelector('.oi-name').value.trim(), q: r.querySelector('.oi-qty').value, p: r.querySelector('.oi-price').value })).filter(l => l.name || l.q);
+        const lines = [...document.querySelectorAll('.oi-row')].map(r => ({ name: lineName(r), q: r.querySelector('.oi-qty').value, p: r.querySelector('.oi-price').value })).filter(l => l.name || l.q);
         if (!lines.length) return toast('أضف صنفًا واحدًا على الأقل', true);
         if (lines.some(l => !l.name || !(Number(l.q) > 0))) return toast('كل صنف يحتاج اسمًا وكمية أكبر من صفر', true);
         $('#fo-save').disabled = true;
@@ -539,6 +552,77 @@ async function renderPayments() {
       </tbody></table></div>`;
   $('#pay-filter').onchange = renderPayments;
   document.querySelectorAll('tr.clickable').forEach(tr => tr.onclick = () => { state.currentClient = tr.dataset.id; showView('client'); });
+}
+
+/* ---------- تحليل البيانات ---------- */
+const REGION_OF = c => c === 'الرياض' ? 'الرياض' : (c === 'المنطقة الشرقية' || c === 'الأحساء') ? 'الشرقية' : 'الوسطى';
+const WEEKS_PER_MONTH = 4.33, SESSIONS_PER_SLOT_WEEK = 6, SESSIONS_PER_PATIENT_WEEK = 3;
+const numAfter = (t, label) => { const m = String(t || '').match(new RegExp(label + '\\s*:\\s*(\\d+)')); return m ? +m[1] : null; };
+const strAfter = (t, label) => { const m = String(t || '').match(new RegExp(label + '\\s*:\\s*([^|\\n]+)')); return m ? m[1].trim() : ''; };
+async function renderAnalysis() {
+  $('#view').innerHTML = '<div class="empty">جارِ التحليل…</div>';
+  const [{ data: clients }, { data: oitems }] = await Promise.all([
+    sb.from('clients').select('id, name, city, status, notes').order('name'),
+    sb.from('client_order_items').select('product_name, quantity'),
+  ]);
+  const rows = (clients || []).map(c => {
+    const machines = numAfter(c.notes, 'عدد الأجهزة'), shifts = numAfter(c.notes, 'عدد الورديات');
+    const ok = machines != null && shifts != null;
+    const sessions = ok ? Math.round(machines * shifts * SESSIONS_PER_SLOT_WEEK * WEEKS_PER_MONTH) : null;
+    const patients = ok ? machines * shifts * (SESSIONS_PER_SLOT_WEEK / SESSIONS_PER_PATIENT_WEEK) : null;
+    return { id: c.id, name: c.name, city: c.city, region: REGION_OF(c.city), machines, shifts, ok, sessions, patients, file: strAfter(c.notes, 'حالة الملف'), cons: strAfter(c.notes, 'المستهلكات المستخدمة') };
+  });
+  const have = rows.filter(r => r.ok).sort((x, y) => y.sessions - x.sessions);
+  const third = Math.max(1, Math.ceil(have.length / 3));
+  have.forEach((r, i) => r.opp = i < third ? 'عالية' : i < third * 2 ? 'متوسطة' : 'منخفضة');
+  const tot = have.reduce((s, r) => s + r.sessions, 0);
+  const regions = ['الرياض', 'الوسطى', 'الشرقية'].map(g => {
+    const rs = rows.filter(r => r.region === g), hv = rs.filter(r => r.ok);
+    const s = hv.reduce((a, r) => a + r.sessions, 0);
+    return { g, n: rs.length, known: hv.length, machines: hv.reduce((a, r) => a + r.machines, 0), s, share: tot ? s / tot : 0, high: hv.filter(r => r.opp === 'عالية').length };
+  });
+  regions.forEach(r => r.rate = r.share >= 0.4 ? 'عالية' : r.share >= 0.15 ? 'متوسطة' : 'منخفضة');
+  const fmt = n => Number(n).toLocaleString('ar-EG-u-nu-latn');
+  const OB = { 'عالية': 'badge-green', 'متوسطة': 'badge-amber', 'منخفضة': 'badge-gray' };
+  const ord = {}; (oitems || []).forEach(i => ord[i.product_name] = (ord[i.product_name] || 0) + Number(i.quantity));
+  const ordList = Object.entries(ord).sort((a, b) => b[1] - a[1]);
+  const missing = rows.filter(r => !r.ok).length;
+  $('#view').innerHTML = `
+    <div class="page-head"><div><h2>تحليل البيانات</h2><div class="sub">تقدير الاستهلاك وفرصة الربح من بيانات العملاء</div></div></div>
+    <div class="grid-stats">
+      <div class="stat"><div class="lbl">عملاء بياناتهم كاملة</div><div class="num">${have.length} / ${rows.length}</div><div class="hint">${missing} بدون عدد أجهزة أو ورديات</div></div>
+      <div class="stat"><div class="lbl">جلسات غسيل شهريًا</div><div class="num">${fmt(tot)}</div><div class="hint">تقدير إجمالي لكل العملاء</div></div>
+      <div class="stat"><div class="lbl">فلاتر / شهر</div><div class="num">${fmt(tot)}</div><div class="hint">فلتر لكل جلسة</div></div>
+      <div class="stat ok"><div class="lbl">عملاء فرصتهم عالية</div><div class="num">${have.filter(r => r.opp === 'عالية').length}</div><div class="hint up">أعلى ثلث استهلاكًا</div></div>
+    </div>
+    <div class="card"><h3>🗺️ المناطق</h3>
+      <div class="table-wrap"><table><thead><tr><th>المنطقة</th><th>العملاء</th><th>أجهزة</th><th>جلسات / شهر</th><th>النسبة</th><th>عملاء فرصة عالية</th><th>الفرصة</th></tr></thead><tbody>
+      ${regions.map(r => `<tr><td><b>${r.g}</b></td><td>${r.n} <span class="muted">(${r.known} بياناتهم كاملة)</span></td><td>${fmt(r.machines)}</td><td>${fmt(r.s)}</td>
+        <td><div class="bar" style="min-width:90px"><i style="width:${Math.round(r.share * 100)}%"></i></div> ${Math.round(r.share * 100)}٪</td><td>${r.high}</td><td><span class="badge ${OB[r.rate]}">${r.rate}</span></td></tr>`).join('')}
+      </tbody></table></div>
+      <p class="muted" style="margin-top:.6rem">الرياض = الرياض. الوسطى = القصيم والخرج. الشرقية = المنطقة الشرقية والأحساء.</p></div>
+    <div class="card"><h3>📦 الاستهلاك الإجمالي الشهري المقدّر (كل العملاء)</h3>
+      <div class="table-wrap"><table><thead><tr><th>الصنف</th><th>الكمية / شهر</th><th>الأساس</th></tr></thead><tbody>
+        <tr><td>فلاتر الغسيل (Dialyzers)</td><td><b>${fmt(tot)}</b></td><td>١ لكل جلسة</td></tr>
+        <tr><td>خطوط الدم (Blood lines)</td><td><b>${fmt(tot)}</b></td><td>١ لكل جلسة</td></tr>
+        <tr><td>إبر الفستولا (AVF needles)</td><td><b>${fmt(tot)}</b></td><td>طقم لكل جلسة</td></tr>
+        <tr><td>محلول / بودرة البيكربونات</td><td><b>${fmt(tot)}</b></td><td>١ لكل جلسة</td></tr>
+      </tbody></table></div>
+      <h3 style="margin-top:1.2rem">🧾 الطلبات المسجلة فعلًا</h3>
+      ${ordList.length ? `<div class="table-wrap"><table><thead><tr><th>الصنف</th><th>إجمالي الكمية</th></tr></thead><tbody>${ordList.map(([n, q]) => `<tr><td>${esc(n)}</td><td><b>${fmt(q)}</b></td></tr>`).join('')}</tbody></table></div>` : '<div class="empty">لا توجد طلبات مسجلة بعد</div>'}
+    </div>
+    <div class="card"><h3>👥 تحليل كل عميل</h3>
+      <div class="toolbar"><input type="search" id="an-search" placeholder="🔍 بحث بالاسم..."><select id="an-reg" style="max-width:160px"><option value="">كل المناطق</option><option>الرياض</option><option>الوسطى</option><option>الشرقية</option></select></div>
+      <div class="table-wrap"><table><thead><tr><th>العميل</th><th>المنطقة</th><th>أجهزة</th><th>ورديات</th><th>مرضى (تقدير)</th><th>جلسات / شهر</th><th>الفرصة</th><th>الوضع</th></tr></thead><tbody id="an-body"></tbody></table></div>
+      <p class="muted" style="margin-top:.6rem">طريقة الحساب: كل جهاز يعمل (عدد الورديات) في اليوم، ٦ أيام في الأسبوع، بطاقة كاملة. جلسات الشهر = أجهزة × ورديات × ٦ × ٤٫٣٣. المريض يحضر ٣ مرات أسبوعيًا، فالمرضى = أجهزة × ورديات × ٢. هذا أقصى استهلاك نظري. الاستهلاك الفعلي أقل حسب نسبة التشغيل. الفرصة: أعلى ثلث جلسات = عالية، الثلث الأوسط = متوسطة، الأخير = منخفضة. لا توجد أسعار في النظام، فالفرصة تقاس بالحجم لا بالهامش.</p></div>`;
+  const draw = () => {
+    const q = $('#an-search').value.trim().toLowerCase(), g = $('#an-reg').value;
+    const list = rows.filter(r => (!g || r.region === g) && (!q || r.name.toLowerCase().includes(q))).sort((x, y) => (y.sessions ?? -1) - (x.sessions ?? -1));
+    $('#an-body').innerHTML = list.map(r => `<tr class="clickable" data-id="${r.id}"><td><b class="nm">${esc(r.name)}</b></td><td>${r.region}</td><td>${r.machines ?? '—'}</td><td>${r.shifts ?? '—'}</td><td>${r.ok ? fmt(r.patients) : '—'}</td><td>${r.ok ? fmt(r.sessions) : '—'}</td>
+      <td>${r.ok ? `<span class="badge ${OB[r.opp]}">${r.opp}</span>` : '<span class="badge badge-gray">بيانات ناقصة</span>'}</td><td class="muted">${esc(r.file || '—')}</td></tr>`).join('') || '<tr><td colspan="8" class="empty">لا نتائج</td></tr>';
+    document.querySelectorAll('#an-body tr.clickable').forEach(tr => tr.onclick = () => { state.currentClient = tr.dataset.id; showView('client'); });
+  };
+  draw(); $('#an-search').oninput = draw; $('#an-reg').onchange = draw;
 }
 
 boot();
