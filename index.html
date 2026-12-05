@@ -12,14 +12,15 @@
 
 <!-- شاشة الدخول -->
 <div id="login-screen" class="login-wrap hidden">
+  <div class="login-hero"><div class="hero-logo"><img data-logo src="" alt=""></div><h2>تابع زياراتك ومبيعاتك<br>من مكان واحد</h2><p>خطة يومية واضحة، تسجيل زيارات سريع من الجوال، وتقارير جاهزة للمدير.</p></div>
   <div class="login-card">
     <div class="login-logo"><img data-logo src="" alt="خطوط الحماية Protection Lines"></div>
-    <h1>شركة خطوط الحماية</h1>
-    <p class="login-sub">تسجيل الدخول للمتابعة</p>
+    <h1>تسجيل الدخول</h1>
+    <p class="login-sub">أهلاً بعودتك، سجّل دخولك لمتابعة يومك</p>
     <label>البريد الإلكتروني</label>
     <input type="email" id="login-email" autocomplete="username" placeholder="name@example.com" dir="ltr">
     <label>كلمة المرور</label>
-    <input type="password" id="login-password" autocomplete="current-password" placeholder="••••••••" dir="ltr">
+    <input type="password" id="login-password" autocomplete="current-password" placeholder="كلمة المرور" dir="ltr">
     <button id="login-btn" class="btn btn-primary btn-block">دخول</button>
     <div id="login-error" class="login-error hidden"></div>
   </div>
@@ -35,8 +36,10 @@
       <button class="nav-btn" data-view="plan">🗓️ <span>خطة الزيارات</span></button>
       <button class="nav-btn" data-view="report">📋 <span>التقرير اليومي</span></button>
       <button class="nav-btn" data-view="catalog">🧪 <span>الكتالوج</span></button>
-      <button class="nav-btn" data-view="quantities">📦 <span>الكميات الشهرية</span></button>
-      <button class="nav-btn" data-view="payments">💳 <span>حالة السداد</span></button>
+      <button class="nav-btn nav-secondary" data-view="quantities">📦 <span>الكميات الشهرية</span></button>
+      <button class="nav-btn nav-secondary" data-view="payments">💳 <span>حالة السداد</span></button>
+      <button class="nav-btn nav-secondary nav-logout" id="logout-btn2">🚪 <span>تسجيل خروج</span></button>
+      <button class="nav-btn nav-more" id="more-btn">⋯ <span>المزيد</span></button>
     </nav>
     <div class="sidebar-user">
       <div id="user-chip" class="user-chip"></div>
