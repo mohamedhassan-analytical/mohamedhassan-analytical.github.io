@@ -460,12 +460,43 @@ async function renderPlan() {
 
 /* ---------- التقرير اليومي ---------- */
 async function renderReport() {
+  if (state.reportMode === 'month') return renderMonthReport();
+  return renderDayReport();
+}
+const reportTabs = mode => `<div class="tabs"><button class="tab-btn ${mode === 'day' ? 'active' : ''}" data-rmode="day">تقرير يومي</button><button class="tab-btn ${mode === 'month' ? 'active' : ''}" data-rmode="month">تقرير شهري</button></div>`;
+const wireReportTabs = () => document.querySelectorAll('[data-rmode]').forEach(b => b.onclick = () => { state.reportMode = b.dataset.rmode; renderReport(); });
+async function renderMonthReport() {
+  const month = $('#report-month')?.value || state.reportMonth || thisMonth();
+  state.reportMonth = month;
+  const last = new Date(+month.slice(0, 4), +month.slice(5, 7), 0).getDate();
+  const { data: visits } = await sb.from('visits').select('*, clients(name, city)').gte('visit_date', month + '-01').lte('visit_date', month + '-' + String(last).padStart(2, '0')).order('visit_date').order('id');
+  const vs = visits || [];
+  const days = {}; vs.forEach(v => (days[v.visit_date] = days[v.visit_date] || []).push(v));
+  const byClient = {}; vs.forEach(v => { const n = v.clients?.name || '—'; byClient[n] = (byClient[n] || 0) + 1; });
+  const top = Object.entries(byClient).sort((x, y) => y[1] - x[1]);
+  $('#view').innerHTML = `
+    <div class="page-head"><div><h2>التقرير الشهري</h2><div class="sub">زيارات شهر ${fmtMonth(month)}</div></div>
+      <div class="head-actions">${datePick('report-month', fmtMonth(month), 'month', month)}<button class="btn btn-primary" id="print-report">🖨️ طباعة</button></div></div>
+    ${reportTabs('month')}
+    <div class="grid-stats three"><div class="stat"><div class="lbl">إجمالي الزيارات</div><div class="num">${vs.length}</div></div><div class="stat"><div class="lbl">عملاء تمت زيارتهم</div><div class="num">${Object.keys(byClient).length}</div></div><div class="stat"><div class="lbl">أيام عمل</div><div class="num">${Object.keys(days).length}</div></div></div>
+    <div class="report-doc">
+      <div class="r-head"><h2>تقرير الزيارات الشهري</h2><div class="meta"><span>الشهر: ${fmtMonth(month)}</span><span>المنطقة: الرياض</span><span>إعداد: محمد حسن</span></div></div>
+      ${top.length ? `<div class="month-sum">${top.map(([n, c]) => `<span class="badge badge-gray"><span class="nm">${esc(n)}</span> · ${c}</span>`).join(' ')}</div>` : ''}
+      ${Object.keys(days).length ? Object.keys(days).sort().map(d => `<h3 class="day-h">${DAYS_AR[new Date(d + 'T00:00:00').getDay()]} · ${fmtDate(d)}</h3>${days[d].map(v => `
+        <div class="visit-box"><h4><span class="nm">${esc(v.clients?.name)}</span></h4><p>${esc(v.summary)}</p>${v.outcome ? `<div class="outcome">النتيجة: ${esc(v.outcome)}</div>` : ''}</div>`).join('')}`).join('')
+        : '<div class="empty">لا توجد زيارات مسجلة في هذا الشهر</div>'}
+    </div>`;
+  wireDatePicks(); wireReportTabs(); $('#report-month').onchange = renderMonthReport;
+  $('#print-report').onclick = () => window.print();
+}
+async function renderDayReport() {
   const date = $('#report-date')?.value || today();
   const { data: visits } = await sb.from('visits').select('*, clients(name)').eq('visit_date', date).order('id');
   $('#view').innerHTML = `
     <div class="page-head"><div><h2>التقرير اليومي</h2><div class="sub">تقرير زيارات يوم محدد</div></div>
       <div class="head-actions">${datePick('report-date', fmtDate(date), 'date', date)}
       <button class="btn btn-primary" id="print-report">🖨️ طباعة</button></div></div>
+    ${reportTabs('day')}
     <div class="grid-stats three"><div class="stat"><div class="lbl">الزيارات</div><div class="num">${(visits || []).length}</div></div><div class="stat"><div class="lbl">العملاء</div><div class="num">${new Set((visits || []).map(v => v.client_id)).size}</div></div><div class="stat"><div class="lbl">اليوم</div><div class="num sm">${DAYS_AR[new Date(date + 'T00:00:00').getDay()]}</div></div></div>
     <div class="report-doc">
       <div class="r-head"><h2>تقرير الزيارات اليومي</h2>
@@ -475,7 +506,7 @@ async function renderReport() {
           ${v.outcome ? `<div class="outcome">النتيجة: ${esc(v.outcome)}</div>` : ''}</div>`).join('')
         : '<div class="empty">لا توجد زيارات مسجلة في هذا اليوم</div>'}
     </div>`;
-  wireDatePicks(); $('#report-date').onchange = renderReport;
+  wireDatePicks(); wireReportTabs(); $('#report-date').onchange = renderReport;
   $('#print-report').onclick = () => window.print();
 }
 
