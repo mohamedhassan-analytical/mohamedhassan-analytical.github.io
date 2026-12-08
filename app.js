@@ -40,16 +40,19 @@ async function boot() {
   if (session) await onSignedIn(session); else showLogin();
   sb.auth.onAuthStateChange(async (_e, s) => { if (s) await onSignedIn(s); });
 }
-function showLogin() { $('#login-screen').classList.remove('hidden'); $('#app').classList.add('hidden'); }
+function showLogin() { $('#pending-screen')?.remove(); $('#login-screen').classList.remove('hidden'); $('#app').classList.add('hidden'); }
 async function onSignedIn(session) {
   if (state.session && state.session.user.id === session.user.id && state.profile) return;
   state.session = session;
   const { data: prof, error } = await sb.from('profiles').select('*').eq('id', session.user.id).maybeSingle();
   if (error || !prof) { toast('لا يوجد ملف مستخدم لهذا الحساب', true); await sb.auth.signOut(); return; }
   state.profile = prof;
+  if (prof.role !== 'owner' && prof.role !== 'manager') { showPending(prof); return; }
+  $('#pending-screen')?.remove();
   $('#login-screen').classList.add('hidden'); $('#app').classList.remove('hidden');
   $('#user-chip').innerHTML = `${esc(prof.display_name)}<small>${prof.role === 'owner' ? 'المالك' : 'مدير'}</small>`;
   $('#role-banner').classList.toggle('hidden', prof.role === 'owner');
+  renderTopbar(); setupJoinNav();
   showView(state.view || 'dashboard');
 }
 $('#login-btn').onclick = async () => {
@@ -793,3 +796,154 @@ function endoForm(j) {
       if (error) return toast('تعذر الحذف: ' + error.message, true); toast('تم الحذف'); renderEndo(); });
   });
 }
+
+/* ---------- انضمام أعضاء جدد + الملف الشخصي ---------- */
+const ROLE_LABEL = { owner: 'المالك', manager: 'مدير' };
+const avatarHtml = (p, cls) => p && p.avatar_url
+  ? `<img class="av-img ${cls || ''}" src="${esc(p.avatar_url)}" alt="">`
+  : `<span class="av-img av-ph ${cls || ''}">${esc(initial(p && p.display_name))}</span>`;
+(function injectJoinStyles() {
+  const s = document.createElement('style');
+  s.textContent = `.topbar{display:flex;justify-content:flex-start;margin-bottom:1rem}
+.tb-user{display:flex;align-items:center;gap:.65rem;background:#fff;border:1px solid var(--line);border-radius:99px;padding:.3rem .9rem .3rem .4rem;cursor:pointer;box-shadow:var(--shadow);font-family:inherit}
+.tb-user span:last-child{display:flex;flex-direction:column;text-align:right;line-height:1.25}
+.tb-user b{font-size:.95rem;color:var(--ink)}.tb-user small{font-size:.75rem;color:var(--muted)}
+.av-img{width:40px;height:40px;border-radius:50%;object-fit:cover;display:inline-flex;align-items:center;justify-content:center;flex:none;background:var(--primary-light);color:var(--primary);font-weight:800}
+.av-img.lg{width:96px;height:96px;font-size:2rem}.av-img.md{width:56px;height:56px}
+.link-btn{background:none;border:0;color:var(--accent);font-weight:700;cursor:pointer;margin-top:1rem;font-family:inherit;font-size:.9rem}
+#su-form{text-align:right;margin-top:.6rem}#su-form label{display:block;margin:.55rem 0 .2rem;font-size:.85rem;font-weight:700}
+#su-form .su-photo{display:flex;align-items:center;gap:.8rem}#su-form .su-note{font-size:.8rem;color:var(--muted);margin-top:.5rem}
+.join-card{display:flex;gap:1rem;align-items:flex-start;background:#fff;border-radius:var(--radius);box-shadow:var(--shadow);padding:1rem 1.2rem;margin-bottom:.9rem}
+.join-card .jc-main{flex:1;min-width:0}.join-card .jc-main small{display:block;color:var(--muted);margin-top:.15rem;word-break:break-word}
+.join-card .jc-actions{display:flex;gap:.5rem;flex-wrap:wrap;margin-top:.7rem}
+.join-count{background:var(--danger);color:#fff;border-radius:99px;font-style:normal;font-size:.72rem;padding:.05rem .45rem;margin-right:.4rem}
+.join-count.hidden{display:none}
+#pending-screen{position:fixed;inset:0;z-index:50}#pending-screen .login-card{margin:auto}`;
+  document.head.appendChild(s);
+})();
+function resizeToJpeg(file, size) {
+  return new Promise((resolve, reject) => {
+    const img = new Image(), url = URL.createObjectURL(file);
+    img.onload = () => {
+      const c = document.createElement('canvas'); c.width = c.height = size;
+      const m = Math.min(img.width, img.height), sx = (img.width - m) / 2, sy = (img.height - m) / 4;
+      c.getContext('2d').drawImage(img, sx, Math.max(0, sy), m, m, 0, 0, size, size);
+      URL.revokeObjectURL(url); resolve(c.toDataURL('image/jpeg', 0.8));
+    };
+    img.onerror = () => { URL.revokeObjectURL(url); reject(new Error('bad image')); };
+    img.src = url;
+  });
+}
+function showPending(prof) {
+  $('#login-screen').classList.add('hidden'); $('#app').classList.add('hidden');
+  let el = $('#pending-screen');
+  if (!el) { el = document.createElement('div'); el.id = 'pending-screen'; el.className = 'login-wrap'; document.body.appendChild(el); }
+  const rej = prof.role === 'rejected';
+  el.innerHTML = `<div class="login-card">${avatarHtml(prof, 'lg')}<h1 style="margin-top:.8rem">${esc(prof.display_name)}</h1>
+    <p class="login-sub">${rej ? 'تم رفض طلب الانضمام.' : 'تم استلام طلبك. بانتظار موافقة محمد حسن قبل الدخول.'}</p>
+    ${rej ? '' : '<button id="pd-refresh" class="btn btn-primary btn-block">تحديث الحالة</button>'}
+    <button id="pd-logout" class="btn btn-ghost btn-block">تسجيل خروج</button></div>`;
+  $('#pd-logout').onclick = async () => { await sb.auth.signOut(); state.session = null; state.profile = null; showLogin(); };
+  if (!rej) $('#pd-refresh').onclick = async () => {
+    const { data: p } = await sb.from('profiles').select('*').eq('id', state.session.user.id).maybeSingle();
+    if (p && (p.role === 'owner' || p.role === 'manager')) { state.profile = null; await onSignedIn(state.session); }
+    else toast('الطلب لسه قيد المراجعة');
+  };
+}
+function renderTopbar() {
+  const p = state.profile; let t = $('#topbar');
+  if (!t) { t = document.createElement('div'); t.id = 'topbar'; t.className = 'topbar'; document.querySelector('.main').prepend(t); }
+  t.innerHTML = `<button class="tb-user" id="tb-user">${avatarHtml(p)}<span><b>${esc(p.display_name)}</b><small>${ROLE_LABEL[p.role] || ''}</small></span></button>`;
+  $('#tb-user').onclick = openProfile;
+}
+function openProfile() {
+  const p = state.profile; let newAvatar = null;
+  openModal('ملفي الشخصي', `<div style="text-align:center"><div id="pf-av">${avatarHtml(p, 'lg')}</div>
+    <label class="btn btn-ghost btn-sm" style="margin:.6rem 0;display:inline-block;cursor:pointer">تغيير الصورة<input type="file" id="pf-file" accept="image/*" style="display:none"></label></div>
+    <label>الاسم</label><input id="pf-name" value="${esc(p.display_name)}">
+    <label>الجوال</label><input id="pf-phone" dir="ltr" value="${esc(p.phone || '')}">
+    <label>الوظيفة / الجهة</label><input id="pf-job" value="${esc(p.job_title || '')}">
+    <div class="modal-actions" style="margin-top:1rem"><button class="btn btn-primary" id="pf-save">حفظ</button></div>`, () => {
+    $('#pf-file').onchange = async e => {
+      const f = e.target.files[0]; if (!f) return;
+      try { newAvatar = await resizeToJpeg(f, 192); $('#pf-av').innerHTML = avatarHtml({ avatar_url: newAvatar }, 'lg'); } catch (_) { toast('تعذر قراءة الصورة', true); }
+    };
+    $('#pf-save').onclick = async () => {
+      const row = { display_name: $('#pf-name').value.trim() || p.display_name, phone: $('#pf-phone').value.trim(), job_title: $('#pf-job').value.trim() };
+      if (newAvatar) row.avatar_url = newAvatar;
+      const { error } = await sb.from('profiles').update(row).eq('id', p.id);
+      if (error) return toast('تعذر الحفظ: ' + error.message, true);
+      Object.assign(state.profile, row); renderTopbar();
+      $('#user-chip').innerHTML = `${esc(state.profile.display_name)}<small>${ROLE_LABEL[state.profile.role] || ''}</small>`;
+      closeModal(); toast('تم الحفظ');
+    };
+  });
+}
+async function refreshJoinCount() {
+  const { count } = await sb.from('profiles').select('*', { count: 'exact', head: true }).eq('role', 'pending');
+  const b = $('#join-count'); if (b) { b.textContent = count || ''; b.classList.toggle('hidden', !count); }
+}
+function setupJoinNav() {
+  if (!isOwner() || $('#nav-join')) return;
+  const b = document.createElement('button'); b.className = 'nav-btn nav-secondary'; b.id = 'nav-join';
+  b.innerHTML = '👥 <span>طلبات الانضمام</span><em id="join-count" class="join-count hidden"></em>';
+  b.onclick = e => { e.stopPropagation(); renderJoin(); };
+  document.querySelector('.nav').insertBefore(b, $('#logout-btn2'));
+  refreshJoinCount();
+}
+async function renderJoin() {
+  document.querySelectorAll('.nav-btn').forEach(x => x.classList.remove('active')); $('#nav-join').classList.add('active');
+  document.querySelector('.nav')?.classList.remove('open');
+  const v = $('#view'); v.innerHTML = '<div class="empty">...جاري التحميل</div>';
+  const { data: list, error } = await sb.from('profiles').select('*').neq('role', 'owner').order('created_at', { ascending: false });
+  if (error) { v.innerHTML = '<div class="empty">تعذر التحميل</div>'; return; }
+  const card = (p, actions) => `<div class="join-card">${avatarHtml(p, 'md')}<div class="jc-main"><b>${esc(p.display_name)}</b>
+    <small>${esc(p.job_title || '')}${p.phone ? ' · <span dir="ltr">' + esc(p.phone) + '</span>' : ''}</small>${p.note ? `<small>${esc(p.note)}</small>` : ''}
+    <div class="jc-actions">${actions}</div></div></div>`;
+  const pend = list.filter(p => p.role === 'pending'), mem = list.filter(p => p.role === 'manager'), rej = list.filter(p => p.role === 'rejected');
+  v.innerHTML = `<div class="page-head"><div><h2>طلبات الانضمام</h2><div class="sub">اقبل أو ارفض كل طلب. المقبول يدخل بصلاحية مدير: عرض وإضافة ملاحظات فقط.</div></div></div>
+    <h3 style="margin:1rem 0 .6rem">بانتظار الموافقة (${pend.length})</h3>
+    ${pend.map(p => card(p, `<button class="btn btn-primary btn-sm" data-act="approve" data-id="${p.id}">قبول</button><button class="btn btn-ghost btn-sm" data-act="reject" data-id="${p.id}">رفض</button>`)).join('') || '<div class="empty">لا توجد طلبات</div>'}
+    <h3 style="margin:1.4rem 0 .6rem">الأعضاء الحاليون (${mem.length})</h3>
+    ${mem.map(p => card(p, `<button class="btn btn-ghost btn-sm" data-act="reject" data-id="${p.id}">إلغاء الوصول</button>`)).join('') || '<div class="empty">لا يوجد</div>'}
+    ${rej.length ? `<h3 style="margin:1.4rem 0 .6rem">مرفوضون (${rej.length})</h3>${rej.map(p => card(p, `<button class="btn btn-ghost btn-sm" data-act="approve" data-id="${p.id}">قبول</button>`)).join('')}` : ''}`;
+  v.querySelectorAll('[data-act]').forEach(btn => btn.onclick = async () => {
+    const role = btn.dataset.act === 'approve' ? 'manager' : 'rejected';
+    const { error: e2 } = await sb.from('profiles').update({ role }).eq('id', btn.dataset.id);
+    if (e2) return toast('تعذر التنفيذ: ' + e2.message, true);
+    toast(role === 'manager' ? 'تم القبول' : 'تم'); renderJoin(); refreshJoinCount();
+  });
+}
+(function initSignup() {
+  const card = document.querySelector('.login-card'); if (!card) return;
+  const box = document.createElement('div');
+  box.innerHTML = `<button type="button" class="link-btn" id="su-toggle">ليس لديك حساب؟ طلب انضمام</button>
+  <div id="su-form" class="hidden">
+    <div class="su-photo"><span id="su-prev" class="av-img lg av-ph">📷</span><label class="btn btn-ghost btn-sm" style="cursor:pointer;margin:0">اختر صورتك<input type="file" id="su-file" accept="image/*" style="display:none"></label></div>
+    <label>الاسم الكامل</label><input id="su-name" style="text-align:right">
+    <label>الجوال</label><input id="su-phone" dir="ltr">
+    <label>الوظيفة / الجهة</label><input id="su-job" style="text-align:right">
+    <label>البريد الإلكتروني</label><input id="su-email" type="email" dir="ltr">
+    <label>كلمة المرور (8 أحرف على الأقل)</label><input id="su-pass" type="password" dir="ltr">
+    <label>ملاحظة (اختياري)</label><input id="su-note" style="text-align:right">
+    <button type="button" id="su-send" class="btn btn-primary btn-block">إرسال طلب الانضمام</button>
+    <div id="su-msg" class="su-note"></div></div>`;
+  card.appendChild(box);
+  let avatar = null;
+  $('#su-toggle').onclick = () => $('#su-form').classList.toggle('hidden');
+  $('#su-file').onchange = async e => {
+    const f = e.target.files[0]; if (!f) return;
+    try { avatar = await resizeToJpeg(f, 192); $('#su-prev').outerHTML = `<img id="su-prev" class="av-img lg" src="${avatar}" alt="">`; } catch (_) { $('#su-msg').textContent = 'تعذر قراءة الصورة'; }
+  };
+  $('#su-send').onclick = async () => {
+    const m = $('#su-msg'), name = $('#su-name').value.trim(), email = $('#su-email').value.trim(), pass = $('#su-pass').value;
+    if (!avatar) { m.textContent = 'الصورة مطلوبة'; return; }
+    if (!name || !email) { m.textContent = 'الاسم والبريد مطلوبان'; return; }
+    if (pass.length < 8) { m.textContent = 'كلمة المرور 8 أحرف على الأقل'; return; }
+    $('#su-send').disabled = true; m.textContent = '...جاري الإرسال';
+    const { data, error } = await sb.auth.signUp({ email, password: pass, options: { data: { full_name: name, phone: $('#su-phone').value.trim(), job_title: $('#su-job').value.trim(), note: $('#su-note').value.trim(), avatar } } });
+    $('#su-send').disabled = false;
+    if (error) { m.textContent = 'تعذر الإرسال: ' + error.message; return; }
+    if (!data.session) m.textContent = 'تم إرسال الطلب. أكّد بريدك من الرسالة التي وصلتك، ثم انتظر موافقة محمد حسن.';
+  };
+})();
