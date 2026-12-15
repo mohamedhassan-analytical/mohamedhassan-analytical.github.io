@@ -468,6 +468,22 @@ async function renderReport() {
 }
 const reportTabs = mode => `<div class="tabs"><button class="tab-btn ${mode === 'day' ? 'active' : ''}" data-rmode="day">تقرير يومي</button><button class="tab-btn ${mode === 'month' ? 'active' : ''}" data-rmode="month">تقرير شهري</button></div>`;
 const wireReportTabs = () => document.querySelectorAll('[data-rmode]').forEach(b => b.onclick = () => { state.reportMode = b.dataset.rmode; renderReport(); });
+function reportRegions(visits) {
+  const cityRegions = {
+    'الرياض': 'الرياض', 'الخرج': 'الرياض', 'الدرعية': 'الرياض',
+    'القصيم': 'القصيم', 'بريدة': 'القصيم', 'عنيزة': 'القصيم',
+    'المنطقة الشرقية': 'الشرقية', 'الشرقية': 'الشرقية', 'الدمام': 'الشرقية',
+    'الخبر': 'الشرقية', 'الظهران': 'الشرقية', 'الأحساء': 'الشرقية',
+    'الجبيل': 'الشرقية', 'القطيف': 'الشرقية', 'الخفجي': 'الشرقية',
+    'رأس تنورة': 'الشرقية', 'سيهات': 'الشرقية', 'صفوى': 'الشرقية'
+  };
+  const places = visits.map(v => (v.clients?.city || '').trim());
+  const regions = [...new Set(places.map(city => Object.hasOwn(cityRegions, city) ? cityRegions[city] : '').filter(Boolean))];
+  if (!regions.length) return 'غير محددة';
+  if (places.some(city => !Object.hasOwn(cityRegions, city))) regions.push('غير محددة لبعض السجلات');
+  return regions.join('، ');
+}
+
 async function renderMonthReport() {
   const month = $('#report-month')?.value || state.reportMonth || thisMonth();
   state.reportMonth = month;
@@ -483,7 +499,7 @@ async function renderMonthReport() {
     ${reportTabs('month')}
     <div class="grid-stats three"><div class="stat"><div class="lbl">إجمالي الزيارات</div><div class="num">${vs.length}</div></div><div class="stat"><div class="lbl">عملاء تمت زيارتهم</div><div class="num">${Object.keys(byClient).length}</div></div><div class="stat"><div class="lbl">أيام عمل</div><div class="num">${Object.keys(days).length}</div></div></div>
     <div class="report-doc">
-      <div class="r-head"><h2>تقرير الزيارات الشهري</h2><div class="meta"><span>الشهر: ${fmtMonth(month)}</span><span>المنطقة: الرياض</span><span>إعداد: محمد حسن</span></div></div>
+      <div class="r-head"><h2>تقرير الزيارات الشهري</h2><div class="meta"><span>الشهر: ${fmtMonth(month)}</span><span>المنطقة: ${esc(reportRegions(visits || []))}</span><span>إعداد: محمد حسن</span></div></div>
       ${top.length ? `<div class="month-sum">${top.map(([n, c]) => `<span class="badge badge-gray"><span class="nm">${esc(n)}</span> · ${c}</span>`).join(' ')}</div>` : ''}
       ${Object.keys(days).length ? Object.keys(days).sort().map(d => `<h3 class="day-h">${DAYS_AR[new Date(d + 'T00:00:00').getDay()]} · ${fmtDate(d)}</h3>${days[d].map(v => `
         <div class="visit-box"><h4><span class="nm">${esc(v.clients?.name)}</span></h4><p>${esc(v.summary)}</p>${v.outcome ? `<div class="outcome">النتيجة: ${esc(v.outcome)}</div>` : ''}</div>`).join('')}`).join('')
@@ -494,7 +510,7 @@ async function renderMonthReport() {
 }
 async function renderDayReport() {
   const date = $('#report-date')?.value || today();
-  const { data: visits } = await sb.from('visits').select('*, clients(name)').eq('visit_date', date).order('id');
+  const { data: visits } = await sb.from('visits').select('*, clients(name, city)').eq('visit_date', date).order('id');
   $('#view').innerHTML = `
     <div class="page-head"><div><h2>التقرير اليومي</h2><div class="sub">تقرير زيارات يوم محدد</div></div>
       <div class="head-actions">${datePick('report-date', fmtDate(date), 'date', date)}
@@ -503,7 +519,7 @@ async function renderDayReport() {
     <div class="grid-stats three"><div class="stat"><div class="lbl">الزيارات</div><div class="num">${(visits || []).length}</div></div><div class="stat"><div class="lbl">العملاء</div><div class="num">${new Set((visits || []).map(v => v.client_id)).size}</div></div><div class="stat"><div class="lbl">اليوم</div><div class="num sm">${DAYS_AR[new Date(date + 'T00:00:00').getDay()]}</div></div></div>
     <div class="report-doc">
       <div class="r-head"><h2>تقرير الزيارات اليومي</h2>
-        <div class="meta"><span>التاريخ: ${fmtDate(date)}</span><span>المنطقة: الرياض</span><span>إعداد: محمد حسن</span></div></div>
+        <div class="meta"><span>التاريخ: ${fmtDate(date)}</span><span>المنطقة: ${esc(reportRegions(visits || []))}</span><span>إعداد: محمد حسن</span></div></div>
       ${(visits || []).length ? visits.map(v => `
         <div class="visit-box"><h4>${esc(v.clients?.name)}</h4><p>${esc(v.summary)}</p>
           ${v.outcome ? `<div class="outcome">النتيجة: ${esc(v.outcome)}</div>` : ''}</div>`).join('')
