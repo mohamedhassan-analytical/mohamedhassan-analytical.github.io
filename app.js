@@ -83,11 +83,25 @@ function showView(view) {
      payments: renderPayments, catalog: renderCatalog, analysis: renderAnalysis, endo: renderEndo }[view] || renderDashboard)();
 }
 
+/* Customer groups affect the customer overview only. Operational history keeps its site ID. */
+function customerGroups(rows) {
+  const rootOf = new Map(rows.map(c => [c.id, c]));
+  const groups = new Map();
+  for (const c of rows) {
+    const linked = rootOf.get(c.parent_client_id);
+    const root = linked && linked.id !== c.id && linked.parent_client_id == null ? linked : c;
+    if (!groups.has(root.id)) groups.set(root.id, { root, sites: [] });
+    groups.get(root.id).sites.push(c);
+  }
+  return [...groups.values()].map(g => ({ ...g, sites: [g.root, ...g.sites.filter(c => c.id !== g.root.id)],
+    active: g.sites.some(c => c.status === 'نشط') }));
+}
+
 /* ---------- الرئيسية ---------- */
 async function renderDashboard() {
   const weekAgo = localDate(new Date(Date.now() - 6 * 864e5));
-  const [{ count: clientCount }, { data: weekVisits }, { data: todayPlan }, { data: late }, { data: upcoming }] = await Promise.all([
-    sb.from('clients').select('*', { count: 'exact', head: true }),
+  const [{ count: clientCount, error: clientCountError }, { data: weekVisits }, { data: todayPlan }, { data: late }, { data: upcoming }] = await Promise.all([
+    sb.from('clients').select('id', { count: 'exact', head: true }).is('parent_client_id', null),
     sb.from('visits').select('visit_date').gte('visit_date', weekAgo),
     sb.from('visit_plan').select('*, clients(name, city)').eq('planned_date', today()).order('id'),
     sb.from('payments').select('id').eq('status', 'متأخر'),
@@ -106,7 +120,7 @@ async function renderDashboard() {
     <div class="grid-stats">
       <div class="stat"><div class="lbl">زيارات اليوم</div><div class="num">${done} / ${total}</div><div class="hint ${total && done === total ? 'up' : ''}">${total ? Math.round(done / total * 100) + '٪ منجز' : 'لا زيارات مخططة اليوم'}</div></div>
       <div class="stat"><div class="lbl">زيارات آخر ٧ أيام</div><div class="num">${(weekVisits || []).length}</div><div class="hint">مسجلة في التقارير</div></div>
-      <div class="stat"><div class="lbl">إجمالي العملاء</div><div class="num">${clientCount ?? 0}</div><div class="hint">حاليون ومحتملون</div></div>
+      <div class="stat"><div class="lbl">إجمالي العملاء</div><div class="num">${clientCountError ? '—' : clientCount ?? 0}</div><div class="hint">حاليون ومحتملون (الفروع ضمن العميل)</div></div>
       <div class="stat ${(late || []).length ? 'danger' : 'ok'}"><div class="lbl">حسابات متأخرة السداد</div><div class="num">${(late || []).length}</div><div class="hint ${(late || []).length ? 'down' : 'up'}">${(late || []).length ? 'تحتاج متابعة' : 'لا توجد متأخرات'}</div></div>
     </div>
     <div class="dash-grid">
@@ -132,8 +146,9 @@ async function renderClients() {
   const lastVisit = {}, pay = {};
   (visits || []).forEach(v => { if (!lastVisit[v.client_id]) lastVisit[v.client_id] = v.visit_date; });
   (payments || []).forEach(p => { if (!pay[p.client_id]) pay[p.client_id] = p.status; });
-  const cur = (clients || []).filter(c => c.status === 'نشط');
-  const pros = (clients || []).filter(c => c.status !== 'نشط');
+  const groups = customerGroups(clients || []);
+  const cur = groups.filter(g => g.active);
+  const pros = groups.filter(g => !g.active);
   if (!state.clientTab) state.clientTab = 'current';
   $('#view').innerHTML = `
     <div class="page-head"><div><h2>العملاء</h2><div class="sub">${cur.length} عميل حالي · ${pros.length} عميل محتمل</div></div>
@@ -149,17 +164,21 @@ async function renderClients() {
     </table></div>`;
   const draw = q => {
     const base = state.clientTab === 'current' ? cur : pros;
-    const list = base.filter(c => !q || (c.name + ' ' + (c.city || '')).includes(q));
+    const query = q.toLocaleLowerCase();
+    const list = base.filter(g => !query || g.sites.some(c => (c.name + ' ' + (c.city || '')).toLocaleLowerCase().includes(query)));
     const emptyMsg = state.clientTab === 'current' ? 'لا يوجد عملاء حاليون' : 'لا يوجد عملاء محتملون';
-    $('#clients-tbody').innerHTML = list.length ? list.map(c => `
-      <tr class="clickable" data-id="${c.id}">
-        <td><b>${esc(c.name)}</b>${c.status === 'متوقف' ? ' <span class="badge badge-gray">متوقف</span>' : ''}</td><td>${esc(c.city || '—')}</td>
+    $('#clients-tbody').innerHTML = list.length ? list.map(({ root: c, sites }) => `
+      <tr class="clickable" data-id="${c.id}" data-customer-sites="${sites.length}">
+        <td><b>${esc(c.name)}</b>${sites.length > 1 ? `<div class="muted">${sites.length} مواقع · ${sites.map(site => `<button type="button" class="btn btn-ghost btn-sm open-site" data-site-id="${site.id}" aria-label="${esc(site.name)}">${esc(site.city || site.name)}</button>`).join(' ')}</div>` : (c.status === 'متوقف' ? ' <span class="badge badge-gray">متوقف</span>' : '')}</td><td>${sites.length > 1 ? esc([...new Set(sites.map(site => site.city).filter(Boolean))].join(' · ') || '—') : esc(c.city || '—')}</td>
         <td><span class="badge ${c.client_type === 'حكومي' ? 'badge-blue' : 'badge-teal'}">${esc(c.client_type)}</span></td>
-        <td>${lastVisit[c.id] ? fmtDate(lastVisit[c.id]) : '<span class="muted">لا زيارات</span>'}</td>
-        <td>${pay[c.id] ? `<span class="badge ${PAY_BADGE[pay[c.id]]}">${pay[c.id]}</span>` : '<span class="muted">—</span>'}</td>
+        <td>${sites.length > 1 ? (fmtDate(sites.map(site => lastVisit[site.id]).filter(Boolean).sort().at(-1))) : (lastVisit[c.id] ? fmtDate(lastVisit[c.id]) : '<span class="muted">لا زيارات</span>')}</td>
+        <td>${sites.length > 1 ? '<span class="muted">حسب الفرع</span>' : (pay[c.id] ? `<span class="badge ${PAY_BADGE[pay[c.id]]}">${esc(pay[c.id])}</span>` : '<span class="muted">—</span>')}</td>
       </tr>`).join('') : `<tr><td colspan="5" class="empty">${q ? 'لا توجد نتائج' : emptyMsg}</td></tr>`;
     document.querySelectorAll('#clients-tbody tr.clickable').forEach(tr =>
       tr.onclick = () => { state.currentClient = tr.dataset.id; showView('client'); });
+    document.querySelectorAll('#clients-tbody .open-site').forEach(b => b.onclick = e => {
+      e.stopPropagation(); state.currentClient = b.dataset.siteId; showView('client');
+    });
   };
   draw('');
   document.querySelectorAll('.tab-btn').forEach(b => b.onclick = () => {
@@ -213,7 +232,13 @@ async function renderClientDetail() {
     sb.from('client_orders').select('*, client_order_items(*)').eq('client_id', id).order('order_date', { ascending: false }).order('id', { ascending: false }),
   ]);
   if (!c) { toast('العميل غير موجود', true); return showView('clients'); }
-  const { data: profs } = await sb.from('profiles').select('id, display_name');
+  const rootId = c.parent_client_id ?? c.id;
+  const [{ data: profs }, { data: relatedSites }] = await Promise.all([
+    sb.from('profiles').select('id, display_name'),
+    sb.from('clients').select('id, name, city').or(`id.eq.${rootId},parent_client_id.eq.${rootId}`).order('id'),
+  ]);
+  if (String(state.currentClient) !== String(id) || state.view !== 'client') return;
+  const otherSites = (relatedSites || []).filter(site => site.id !== c.id);
   const pmap = {}; (profs || []).forEach(p => pmap[p.id] = p.display_name);
   const lastV = (visits || [])[0];
   $('#view').innerHTML = `
@@ -233,6 +258,7 @@ async function renderClientDetail() {
         <div><small>حالة السداد</small><b>${(pays || [])[0] ? esc(pays[0].status) : '—'}</b></div>
       </div>
       ${c.notes ? `<p class="muted" style="margin-top:.7rem">${esc(c.notes)}</p>` : ''}
+      ${otherSites.length ? `<div class="muted" style="margin-top:.7rem">مواقع أخرى لنفس العميل: ${otherSites.map(site => `<button type="button" class="btn btn-ghost btn-sm related-site" data-site-id="${site.id}">${esc(site.city || site.name)}</button>`).join(' ')}</div>` : ''}
     </div>
 
     <div class="card"><h3>👥 جهات التواصل ${isOwner() ? '<button class="btn btn-ghost btn-sm" id="add-contact">＋ إضافة</button>' : ''}</h3>
@@ -288,6 +314,9 @@ async function renderClientDetail() {
     </div>`;
 
   $('#back').onclick = () => showView('clients');
+  document.querySelectorAll('.related-site').forEach(b => b.onclick = () => {
+    state.currentClient = b.dataset.siteId; showView('client');
+  });
   $('#add-note').onclick = async () => {
     const body = $('#note-body').value.trim(); if (!body) return;
     const { error } = await sb.from('notes').insert({ client_id: id, author_id: state.session.user.id, body });
