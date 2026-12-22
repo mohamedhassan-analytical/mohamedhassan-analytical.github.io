@@ -97,6 +97,11 @@ function customerGroups(rows) {
     active: g.sites.some(c => c.status === 'نشط') }));
 }
 
+function siteLabel(site, sites) {
+  if (!site.city || sites.filter(s => s.city === site.city).length > 1) return site.name;
+  return site.city;
+}
+
 /* ---------- الرئيسية ---------- */
 async function renderDashboard() {
   const weekAgo = localDate(new Date(Date.now() - 6 * 864e5));
@@ -169,7 +174,7 @@ async function renderClients() {
     const emptyMsg = state.clientTab === 'current' ? 'لا يوجد عملاء حاليون' : 'لا يوجد عملاء محتملون';
     $('#clients-tbody').innerHTML = list.length ? list.map(({ root: c, sites }) => `
       <tr class="clickable" data-id="${c.id}" data-customer-sites="${sites.length}">
-        <td><b>${esc(c.name)}</b>${sites.length > 1 ? `<div class="muted">${sites.length} مواقع · ${sites.map(site => `<button type="button" class="btn btn-ghost btn-sm open-site" data-site-id="${site.id}" aria-label="${esc(site.name)}">${esc(site.city || site.name)}</button>`).join(' ')}</div>` : (c.status === 'متوقف' ? ' <span class="badge badge-gray">متوقف</span>' : '')}</td><td>${sites.length > 1 ? esc([...new Set(sites.map(site => site.city).filter(Boolean))].join(' · ') || '—') : esc(c.city || '—')}</td>
+        <td><b>${esc(c.name)}</b>${sites.length > 1 ? `<div class="muted">${sites.length} مواقع · ${sites.map(site => `<button type="button" class="btn btn-ghost btn-sm open-site" data-site-id="${site.id}" aria-label="${esc(site.name)}">${esc(siteLabel(site, sites))}</button>`).join(' ')}</div>` : (c.status === 'متوقف' ? ' <span class="badge badge-gray">متوقف</span>' : '')}</td><td>${sites.length > 1 ? esc([...new Set(sites.map(site => site.city).filter(Boolean))].join(' · ') || '—') : esc(c.city || '—')}</td>
         <td><span class="badge ${c.client_type === 'حكومي' ? 'badge-blue' : 'badge-teal'}">${esc(c.client_type)}</span></td>
         <td>${sites.length > 1 ? (fmtDate(sites.map(site => lastVisit[site.id]).filter(Boolean).sort().at(-1))) : (lastVisit[c.id] ? fmtDate(lastVisit[c.id]) : '<span class="muted">لا زيارات</span>')}</td>
         <td>${sites.length > 1 ? '<span class="muted">حسب الفرع</span>' : (pay[c.id] ? `<span class="badge ${PAY_BADGE[pay[c.id]]}">${esc(pay[c.id])}</span>` : '<span class="muted">—</span>')}</td>
@@ -258,7 +263,7 @@ async function renderClientDetail() {
         <div><small>حالة السداد</small><b>${(pays || [])[0] ? esc(pays[0].status) : '—'}</b></div>
       </div>
       ${c.notes ? `<p class="muted" style="margin-top:.7rem">${esc(c.notes)}</p>` : ''}
-      ${otherSites.length ? `<div class="muted" style="margin-top:.7rem">مواقع أخرى لنفس العميل: ${otherSites.map(site => `<button type="button" class="btn btn-ghost btn-sm related-site" data-site-id="${site.id}">${esc(site.city || site.name)}</button>`).join(' ')}</div>` : ''}
+      ${otherSites.length ? `<div class="muted" style="margin-top:.7rem">مواقع أخرى لنفس العميل: ${otherSites.map(site => `<button type="button" class="btn btn-ghost btn-sm related-site" data-site-id="${site.id}">${esc(siteLabel(site, relatedSites))}</button>`).join(' ')}</div>` : ''}
     </div>
 
     <div class="card"><h3>👥 جهات التواصل ${isOwner() ? '<button class="btn btn-ghost btn-sm" id="add-contact">＋ إضافة</button>' : ''}</h3>
