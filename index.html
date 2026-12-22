@@ -3,28 +3,61 @@
 <head>
 <meta charset="UTF-8">
 <meta name="viewport" content="width=device-width, initial-scale=1.0">
-<title>خطوط الحماية | متابعة المبيعات</title>
+<title>متابعة المبيعات | مساحة عمل خاصة</title>
 <link rel="preconnect" href="https://fonts.googleapis.com">
 <link href="https://fonts.googleapis.com/css2?family=Cairo:wght@400;600;700;800&display=swap" rel="stylesheet">
 <link rel="stylesheet" href="styles.css">
+<style>
+#login-screen.login-entry{min-height:100vh;min-height:100svh;display:grid;place-items:center;padding:clamp(18px,5vw,64px);background:radial-gradient(ellipse at 92% 12%,#e6eeeb 0,transparent 46%),radial-gradient(ellipse at 4% 96%,#f1e5d6 0,transparent 38%),#f7f5f1;color:#202d33}
+.login-entry .entry-layout{width:min(100%,960px);display:grid;grid-template-columns:1fr .89fr;align-items:center;gap:clamp(26px,6vw,84px)}
+.login-entry .entry-intro,.login-entry .entry-panel{min-width:0}
+.login-entry .entry-label{display:inline-flex;align-items:center;gap:9px;color:#3a625d;font-size:.89rem;font-weight:800}
+.login-entry .entry-label::before{content:"";width:10px;height:10px;border-radius:50%;background:#498377;box-shadow:0 0 0 5px #e1eeea}
+.login-entry .entry-intro h1{font-size:clamp(2.15rem,4.85vw,4.15rem);font-weight:800;line-height:1.18;letter-spacing:-.02em;margin:.7rem 0 1rem;color:#203337}
+.login-entry .entry-intro p{max-width:26ch;color:#455755;line-height:1.9;font-size:clamp(.94rem,1.8vw,1.12rem);margin:0}
+.login-entry .entry-mark{width:min(90%,288px);height:auto;display:block;margin-top:1.45rem}
+.login-entry .entry-panel{background:#fff;border:1px solid #dae4e0;border-radius:24px;padding:clamp(24px,3.6vw,42px);box-shadow:0 5px 12px #2a4c3f0a,0 18px 45px #2a4c3f10}
+.login-entry .entry-panel h2{font-size:1.58rem;line-height:1.45;margin:0 0 .22rem;font-weight:800;color:#203337}
+.login-entry .entry-helper{font-size:.91rem;color:#4c5c5c;line-height:1.75;margin:0 0 1.3rem}
+.login-entry .entry-panel label{display:block;margin:.85rem 0 .28rem;color:#283936;text-align:start;font-size:.92rem;font-weight:700}
+.login-entry .entry-panel input{width:100%;min-height:48px;border-radius:12px;background:#fbfcfb;border:1px solid #a9bab4;padding:.65rem .8rem;color:#1d2e2e;font-size:1rem;text-align:left}
+.login-entry .entry-panel input::placeholder{color:#697775;opacity:1}
+.login-entry .entry-panel :is(input,button):focus-visible{outline:3px solid #438278;outline-offset:3px}
+.login-entry .entry-action{display:block;width:100%;min-height:49px;margin-top:1.32rem;border:0;border-radius:12px;color:#fff;background:#20594f;font-family:inherit;font-weight:800;font-size:1rem;cursor:pointer}
+.login-entry .entry-action:hover:not(:disabled){background:#19463e}
+.login-entry .entry-action:disabled{opacity:.67;cursor:wait}
+@media(max-width:700px){#login-screen.login-entry{min-height:100svh;align-items:center;padding:24px clamp(14px,5vw,36px)}.login-entry .entry-layout{grid-template-columns:1fr;width:min(100%,470px);gap:23px}.login-entry .entry-intro h1{font-size:clamp(1.95rem,9vw,2.75rem);margin:.38rem 0 .42rem}.login-entry .entry-intro p{max-width:none}.login-entry .entry-mark{display:none}.login-entry .entry-panel{border-radius:20px;padding:clamp(18px,5vw,28px)}}
+</style>
 </head>
 <body>
 
 <!-- شاشة الدخول -->
-<div id="login-screen" class="login-wrap hidden">
-  <div class="login-hero"><div class="hero-logo"><img data-logo src="" alt=""></div><h2>تابع زياراتك ومبيعاتك<br>من مكان واحد</h2><p>خطة يومية واضحة، تسجيل زيارات سريع من الجوال، وتقارير جاهزة للمدير.</p></div>
-  <div class="login-card">
-    <div class="login-logo"><img data-logo src="" alt="خطوط الحماية Protection Lines"></div>
-    <h1>تسجيل الدخول</h1>
-    <p class="login-sub">أهلاً بعودتك، سجّل دخولك لمتابعة يومك</p>
-    <label>البريد الإلكتروني</label>
-    <input type="email" id="login-email" autocomplete="username" placeholder="name@example.com" dir="ltr">
-    <label>كلمة المرور</label>
-    <input type="password" id="login-password" autocomplete="current-password" placeholder="كلمة المرور" dir="ltr">
-    <button id="login-btn" class="btn btn-primary btn-block">دخول</button>
-    <div id="login-error" class="login-error hidden"></div>
+<main id="login-screen" class="login-entry hidden" aria-labelledby="entry-title">
+  <div class="entry-layout">
+    <header class="entry-intro">
+      <span class="entry-label">مساحة عمل خاصة</span>
+      <h1 id="entry-title">متابعة المبيعات</h1>
+      <p>زياراتك وعملاؤك وتقاريرك في مكان واحد.</p>
+      <svg class="entry-mark" viewBox="0 0 300 155" fill="none" aria-hidden="true" focusable="false">
+        <rect x="10" y="12" width="220" height="127" rx="20" fill="#ffffff" stroke="#a7c4b9"/>
+        <path d="M10 45h220" stroke="#c7d8d1"/><circle cx="27" cy="29" r="3" fill="#6b9687"/><circle cx="40" cy="29" r="3" fill="#a7c4b9"/><circle cx="53" cy="29" r="3" fill="#d7dfd7"/>
+        <path d="M37 108v-13h26v13m18 0V81h26v27m18 0V67h26v41" stroke="#498377" stroke-width="3" stroke-linecap="round" stroke-linejoin="round"/><path d="M34 115h126" stroke="#b8d2c7" stroke-width="2" stroke-linecap="round"/>
+        <rect x="176" y="68" width="113" height="59" rx="13" fill="#e4eeea" stroke="#a7c4b9"/>
+        <circle cx="198" cy="88" r="7" fill="#6b9687"/><path d="M215 85h54m-54 10h38m-59 16h74" stroke="#789f92" stroke-width="2" stroke-linecap="round"/>
+      </svg>
+    </header>
+    <section class="entry-panel" aria-labelledby="entry-form-title">
+      <h2 id="entry-form-title">تسجيل الدخول</h2>
+      <p class="entry-helper">استخدم بريد حسابك وكلمة المرور.</p>
+      <label for="login-email">البريد الإلكتروني</label>
+      <input type="email" id="login-email" autocomplete="username" placeholder="name@example.com" dir="ltr">
+      <label for="login-password">كلمة المرور</label>
+      <input type="password" id="login-password" autocomplete="current-password" dir="ltr">
+      <button id="login-btn" class="entry-action" type="button">دخول</button>
+      <div id="login-error" class="login-error hidden" role="alert"></div>
+    </section>
   </div>
-</div>
+</main>
 
 <!-- التطبيق -->
 <div id="app" class="app hidden">
