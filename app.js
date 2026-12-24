@@ -157,7 +157,7 @@ async function renderClients() {
   if (!state.clientTab) state.clientTab = 'current';
   $('#view').innerHTML = `
     <div class="page-head"><div><h2>العملاء</h2><div class="sub">${cur.length} عميل حالي · ${pros.length} عميل محتمل</div></div>
-      ${isOwner() ? '<button class="btn btn-primary" id="add-client">＋ عميل جديد</button>' : ''}</div>
+      ${isOwner() ? '<div class="row" style="flex:0"><button class="btn btn-ghost" id="export-xlsx">⬇️ تصدير Excel</button><button class="btn btn-primary" id="add-client">＋ عميل جديد</button></div>' : ''}</div>
     <div class="tabs">
       <button class="tab-btn ${state.clientTab === 'current' ? 'active' : ''}" data-tab="current">✅ العملاء الحاليون <span class="tab-count">${cur.length}</span></button>
       <button class="tab-btn ${state.clientTab === 'prospect' ? 'active' : ''}" data-tab="prospect">🎯 العملاء المحتملون <span class="tab-count">${pros.length}</span></button>
@@ -192,7 +192,7 @@ async function renderClients() {
     draw($('#client-search').value.trim());
   });
   $('#client-search').oninput = e => draw(e.target.value.trim());
-  if (isOwner()) $('#add-client').onclick = () => clientForm(null);
+  if (isOwner()) { $('#add-client').onclick = () => clientForm(null); $('#export-xlsx').onclick = exportCustomersExcel; }
 }
 
 function clientForm(c) {
@@ -708,6 +708,150 @@ async function renderAnalysis() {
     document.querySelectorAll('#an-body tr.clickable').forEach(tr => tr.onclick = () => { state.currentClient = tr.dataset.id; showView('client'); });
   };
   draw(); $('#an-search').oninput = draw; $('#an-reg').onchange = draw;
+}
+
+/* ---------- تصدير بيانات العملاء إلى Excel (للمالك فقط) ---------- */
+const XLSX_MIME = 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet';
+
+function xesc(v) {
+  return String(v ?? '')
+    .replace(/[\u0000-\u0008\u000B\u000C\u000E-\u001F]/g, '')
+    .replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;');
+}
+function xlCol(i) { let s = ''; i += 1; while (i > 0) { const m = (i - 1) % 26; s = String.fromCharCode(65 + m) + s; i = Math.floor((i - 1) / 26); } return s; }
+
+function xlSheet(rows, widths) {
+  const cols = Math.max(1, ...rows.map(r => r.length));
+  const colXml = (widths || []).map((w, i) => `<col min="${i + 1}" max="${i + 1}" width="${w}" customWidth="1"/>`).join('');
+  const rowXml = rows.map((r, ri) => {
+    const cells = [];
+    for (let ci = 0; ci < cols; ci++) {
+      const v = r[ci], ref = xlCol(ci) + (ri + 1), style = ri === 0 ? ' s="1"' : '';
+      if (v === null || v === undefined || v === '') { cells.push(`<c r="${ref}"${style}/>`); continue; }
+      if (typeof v === 'number' && Number.isFinite(v)) { cells.push(`<c r="${ref}"${style}><v>${v}</v></c>`); continue; }
+      cells.push(`<c r="${ref}"${style} t="inlineStr"><is><t xml:space="preserve">${xesc(v)}</t></is></c>`);
+    }
+    return `<row r="${ri + 1}">${cells.join('')}</row>`;
+  }).join('');
+  return `<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
+<worksheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main"><dimension ref="A1:${xlCol(cols - 1)}${Math.max(1, rows.length)}"/><sheetViews><sheetView rightToLeft="1" workbookViewId="0"><pane ySplit="1" topLeftCell="A2" activePane="bottomLeft" state="frozen"/></sheetView></sheetViews><sheetFormatPr defaultRowHeight="15"/>${colXml ? `<cols>${colXml}</cols>` : ''}<sheetData>${rowXml}</sheetData></worksheet>`;
+}
+
+const XL_STYLES = `<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
+<styleSheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main"><fonts count="2"><font><sz val="11"/><name val="Calibri"/></font><font><b/><sz val="11"/><name val="Calibri"/></font></fonts><fills count="3"><fill><patternFill patternType="none"/></fill><fill><patternFill patternType="gray125"/></fill><fill><patternFill patternType="solid"><fgColor rgb="FFEDEDED"/><bgColor indexed="64"/></patternFill></fill></fills><borders count="1"><border><left/><right/><top/><bottom/><diagonal/></border></borders><cellStyleXfs count="1"><xf numFmtId="0" fontId="0" fillId="0" borderId="0"/></cellStyleXfs><cellXfs count="2"><xf numFmtId="0" fontId="0" fillId="0" borderId="0" xfId="0"/><xf numFmtId="0" fontId="1" fillId="2" borderId="0" xfId="0" applyFont="1" applyFill="1"/></cellXfs><cellStyles count="1"><cellStyle name="Normal" xfId="0" builtinId="0"/></cellStyles></styleSheet>`;
+
+const XL_CRC = (() => { const t = new Uint32Array(256); for (let n = 0; n < 256; n++) { let c = n; for (let k = 0; k < 8; k++) c = (c & 1) ? (0xEDB88320 ^ (c >>> 1)) : (c >>> 1); t[n] = c >>> 0; } return t; })();
+function xlCrc32(u8) { let c = 0xFFFFFFFF; for (let i = 0; i < u8.length; i++) c = XL_CRC[(c ^ u8[i]) & 0xFF] ^ (c >>> 8); return (c ^ 0xFFFFFFFF) >>> 0; }
+
+function xlZip(files) {
+  const enc = new TextEncoder(), chunks = [], central = [];
+  const now = new Date();
+  const time = ((now.getHours() << 11) | (now.getMinutes() << 5) | (now.getSeconds() >> 1)) & 0xFFFF;
+  const date = (((now.getFullYear() - 1980) << 9) | ((now.getMonth() + 1) << 5) | now.getDate()) & 0xFFFF;
+  let offset = 0;
+  for (const f of files) {
+    const name = enc.encode(f.name), data = enc.encode(f.body), crc = xlCrc32(data);
+    const lh = new DataView(new ArrayBuffer(30));
+    lh.setUint32(0, 0x04034b50, true); lh.setUint16(4, 20, true); lh.setUint16(6, 0x0800, true);
+    lh.setUint16(8, 0, true); lh.setUint16(10, time, true); lh.setUint16(12, date, true);
+    lh.setUint32(14, crc, true); lh.setUint32(18, data.length, true); lh.setUint32(22, data.length, true);
+    lh.setUint16(26, name.length, true); lh.setUint16(28, 0, true);
+    chunks.push(new Uint8Array(lh.buffer), name, data);
+    const cd = new DataView(new ArrayBuffer(46));
+    cd.setUint32(0, 0x02014b50, true); cd.setUint16(4, 20, true); cd.setUint16(6, 20, true);
+    cd.setUint16(8, 0x0800, true); cd.setUint16(10, 0, true); cd.setUint16(12, time, true); cd.setUint16(14, date, true);
+    cd.setUint32(16, crc, true); cd.setUint32(20, data.length, true); cd.setUint32(24, data.length, true);
+    cd.setUint16(28, name.length, true); cd.setUint16(30, 0, true); cd.setUint16(32, 0, true);
+    cd.setUint16(34, 0, true); cd.setUint16(36, 0, true); cd.setUint32(38, 0, true); cd.setUint32(42, offset, true);
+    central.push(new Uint8Array(cd.buffer), name);
+    offset += 30 + name.length + data.length;
+  }
+  const cdSize = central.reduce((s, a) => s + a.length, 0);
+  const eocd = new DataView(new ArrayBuffer(22));
+  eocd.setUint32(0, 0x06054b50, true); eocd.setUint16(4, 0, true); eocd.setUint16(6, 0, true);
+  eocd.setUint16(8, files.length, true); eocd.setUint16(10, files.length, true);
+  eocd.setUint32(12, cdSize, true); eocd.setUint32(16, offset, true); eocd.setUint16(20, 0, true);
+  return new Blob([...chunks, ...central, new Uint8Array(eocd.buffer)], { type: XLSX_MIME });
+}
+
+function xlWorkbook(sheets) {
+  const n = sheets.length, files = [];
+  files.push({ name: '[Content_Types].xml', body: `<?xml version="1.0" encoding="UTF-8" standalone="yes"?><Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types"><Default Extension="rels" ContentType="application/vnd.openxmlformats-package.relationships+xml"/><Default Extension="xml" ContentType="application/xml"/><Override PartName="/xl/workbook.xml" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet.main+xml"/><Override PartName="/xl/styles.xml" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.styles+xml"/>${sheets.map((_, i) => `<Override PartName="/xl/worksheets/sheet${i + 1}.xml" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.worksheet+xml"/>`).join('')}</Types>` });
+  files.push({ name: '_rels/.rels', body: `<?xml version="1.0" encoding="UTF-8" standalone="yes"?><Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"><Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/officeDocument" Target="xl/workbook.xml"/></Relationships>` });
+  files.push({ name: 'xl/workbook.xml', body: `<?xml version="1.0" encoding="UTF-8" standalone="yes"?><workbook xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main" xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships"><sheets>${sheets.map((s, i) => `<sheet name="${xesc(s.name)}" sheetId="${i + 1}" r:id="rId${i + 1}"/>`).join('')}</sheets></workbook>` });
+  files.push({ name: 'xl/_rels/workbook.xml.rels', body: `<?xml version="1.0" encoding="UTF-8" standalone="yes"?><Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">${sheets.map((_, i) => `<Relationship Id="rId${i + 1}" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/worksheet" Target="worksheets/sheet${i + 1}.xml"/>`).join('')}<Relationship Id="rId${n + 1}" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/styles" Target="styles.xml"/></Relationships>` });
+  files.push({ name: 'xl/styles.xml', body: XL_STYLES });
+  sheets.forEach((s, i) => files.push({ name: `xl/worksheets/sheet${i + 1}.xml`, body: xlSheet(s.rows, s.widths) }));
+  return xlZip(files);
+}
+
+async function exportCustomersExcel() {
+  if (!isOwner()) return; /* الميزة للمالك فقط */
+  const btn = $('#export-xlsx');
+  if (btn) { btn.disabled = true; btn.textContent = '...جاري التجهيز'; }
+  try {
+    const [cl, ct, vs, py, od, qt] = await Promise.all([
+      sb.from('clients').select('*').order('name'),
+      sb.from('contacts').select('*').order('id'),
+      sb.from('visits').select('*').order('visit_date', { ascending: false }).order('id', { ascending: false }),
+      sb.from('payments').select('*').order('updated_at', { ascending: false }),
+      sb.from('client_orders').select('*, client_order_items(*)').order('order_date', { ascending: false }).order('id', { ascending: false }),
+      sb.from('quantities').select('*, items(name)').order('month', { ascending: false }),
+    ]);
+    const failed = [cl, ct, vs, py, od, qt].find(r => r.error);
+    if (failed) throw failed.error;
+    const clients = cl.data || [], contacts = ct.data || [], visits = vs.data || [],
+      pays = py.data || [], orders = od.data || [], qty = qt.data || [];
+    const nameOf = new Map(clients.map(c => [c.id, c.name]));
+    const lastVisit = new Map(), visitCount = new Map(), payOf = new Map(), contactCount = new Map();
+    visits.forEach(v => { if (!lastVisit.has(v.client_id)) lastVisit.set(v.client_id, v.visit_date); visitCount.set(v.client_id, (visitCount.get(v.client_id) || 0) + 1); });
+    pays.forEach(p => { if (!payOf.has(p.client_id)) payOf.set(p.client_id, p); });
+    contacts.forEach(t => contactCount.set(t.client_id, (contactCount.get(t.client_id) || 0) + 1));
+
+    const clientRows = [['الاسم', 'المدينة', 'النوع', 'الحالة', 'العميل الرئيسي', 'آخر زيارة', 'حالة السداد', 'عدد الزيارات', 'عدد جهات التواصل', 'الملاحظات']];
+    clients.forEach(c => clientRows.push([c.name || '', c.city || '', c.client_type || '', STATUS_LABEL[c.status] || c.status || '',
+      c.parent_client_id ? (nameOf.get(c.parent_client_id) || '') : '',
+      lastVisit.get(c.id) || '', (payOf.get(c.id) || {}).status || '', visitCount.get(c.id) || 0, contactCount.get(c.id) || 0, c.notes || '']));
+
+    const contactRows = [['العميل', 'الاسم', 'الدور', 'الجوال', 'البريد']];
+    contacts.forEach(t => contactRows.push([nameOf.get(t.client_id) || '', t.name || '', t.role || '', t.phone || '', t.email || '']));
+
+    const visitRows = [['العميل', 'التاريخ', 'ملخص الزيارة', 'النتيجة']];
+    visits.forEach(v => visitRows.push([nameOf.get(v.client_id) || '', v.visit_date || '', v.summary || '', v.outcome || '']));
+
+    const orderRows = [['العميل', 'التاريخ', 'الصنف', 'الكمية', 'سعر الوحدة', 'ملاحظة الطلب']];
+    orders.forEach(o => {
+      const its = o.client_order_items || [];
+      if (!its.length) orderRows.push([nameOf.get(o.client_id) || '', o.order_date || '', '', '', '', o.note || '']);
+      its.forEach(i => orderRows.push([nameOf.get(o.client_id) || '', o.order_date || '', i.product_name || '',
+        i.quantity != null ? Number(i.quantity) : '', i.unit_price != null ? Number(i.unit_price) : '', o.note || '']));
+    });
+
+    const qtyRows = [['العميل', 'الشهر', 'الصنف', 'الكمية']];
+    qty.forEach(q => qtyRows.push([nameOf.get(q.client_id) || '', q.month || '', (q.items && q.items.name) || '', q.quantity != null ? Number(q.quantity) : '']));
+
+    const payRows = [['العميل', 'الشهر', 'الحالة', 'ملاحظة', 'آخر تحديث']];
+    pays.forEach(p => payRows.push([nameOf.get(p.client_id) || '', p.month || '', p.status || '', p.note || '', (p.updated_at || '').slice(0, 10)]));
+
+    const blob = xlWorkbook([
+      { name: 'العملاء', rows: clientRows, widths: [34, 16, 10, 14, 28, 13, 13, 11, 13, 50] },
+      { name: 'جهات التواصل', rows: contactRows, widths: [30, 26, 20, 18, 30] },
+      { name: 'الزيارات', rows: visitRows, widths: [30, 13, 60, 40] },
+      { name: 'الطلبات', rows: orderRows, widths: [30, 13, 28, 10, 12, 30] },
+      { name: 'الكميات الشهرية', rows: qtyRows, widths: [30, 11, 28, 10] },
+      { name: 'السداد', rows: payRows, widths: [30, 11, 14, 34, 13] },
+    ]);
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement('a');
+    a.href = url; a.download = `بيانات-العملاء-${today()}.xlsx`;
+    document.body.appendChild(a); a.click(); a.remove();
+    setTimeout(() => URL.revokeObjectURL(url), 5000);
+    toast('تم تجهيز ملف Excel ✓');
+  } catch (e) {
+    toast('تعذر تجهيز الملف: ' + (e && e.message ? e.message : 'خطأ'), true);
+  } finally {
+    if (btn) { btn.disabled = false; btn.textContent = '⬇️ تصدير Excel'; }
+  }
 }
 
 boot();
