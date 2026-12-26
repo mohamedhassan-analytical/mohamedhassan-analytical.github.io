@@ -159,8 +159,8 @@ async function renderClients() {
     <div class="page-head"><div><h2>العملاء</h2><div class="sub">${cur.length} عميل حالي · ${pros.length} عميل محتمل</div></div>
       ${isOwner() ? '<div class="row" style="flex:0"><button class="btn btn-ghost" id="export-xlsx">⬇️ تصدير Excel</button><button class="btn btn-primary" id="add-client">＋ عميل جديد</button></div>' : ''}</div>
     <div class="tabs">
-      <button class="tab-btn ${state.clientTab === 'current' ? 'active' : ''}" data-tab="current">✅ العملاء الحاليون <span class="tab-count">${cur.length}</span></button>
-      <button class="tab-btn ${state.clientTab === 'prospect' ? 'active' : ''}" data-tab="prospect">🎯 العملاء المحتملون <span class="tab-count">${pros.length}</span></button>
+      <button class="tab-btn ${state.clientTab === 'current' ? 'active' : ''}" data-tab="current">العملاء الحاليون <span class="tab-count">${cur.length}</span></button>
+      <button class="tab-btn ${state.clientTab === 'prospect' ? 'active' : ''}" data-tab="prospect">العملاء المحتملون <span class="tab-count">${pros.length}</span></button>
     </div>
     <div class="toolbar"><input type="search" id="client-search" placeholder="🔍 بحث بالاسم أو المدينة..."></div>
     <div class="card table-wrap"><table>
@@ -1080,7 +1080,7 @@ async function refreshJoinCount() {
 function setupJoinNav() {
   if (!isOwner() || $('#nav-join')) return;
   const b = document.createElement('button'); b.className = 'nav-btn nav-secondary'; b.id = 'nav-join';
-  b.innerHTML = '👥 <span>طلبات الانضمام</span><em id="join-count" class="join-count hidden"></em>';
+  b.innerHTML = '<svg class="nav-icon" viewBox="0 0 24 24" aria-hidden="true" focusable="false"><circle cx="9" cy="7" r="3"/><path d="M3 20v-2a4 4 0 0 1 4-4h4a4 4 0 0 1 4 4v2m4-13v6m-3-3h6"/></svg><span>طلبات الانضمام</span><em id="join-count" class="join-count hidden"></em>';
   b.onclick = e => { e.stopPropagation(); renderJoin(); };
   document.querySelector('.nav').insertBefore(b, $('#logout-btn2'));
   refreshJoinCount();
